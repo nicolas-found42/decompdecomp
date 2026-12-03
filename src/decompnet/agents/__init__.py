@@ -353,10 +353,11 @@ def _registry() -> list[Agent]:
     from .muse import MUSE
     from .ohmy import OMP
     from .opencode import OPENCODE
+    from .vibe import VIBE
     from .zcode import ZCODE
 
     # the order the Agents page lists them in (the launcher puts the recommended one first)
-    return [CLAUDE, CODEX, CURSOR, KIMI, ANTIGRAVITY, OPENCODE, ZCODE, OMP, MUSE, API]
+    return [CLAUDE, CODEX, CURSOR, KIMI, ANTIGRAVITY, OPENCODE, ZCODE, OMP, MUSE, VIBE, API]
 
 
 AGENTS: list[Agent] = _registry()

@@ -135,6 +135,7 @@ decompdecomp helps with these steps:
 | **Kimi Code** | Uses the npm CLI with a private configuration and app MCP tools. |
 | **ZCode CLI** | The same, with Z.ai's GLM models. It reads the prompt from a file it attaches. |
 | **Oh My Pi** | The same, with each provider that you set up: Anthropic, OpenAI, z.ai, Mistral and more. |
+| **Mistral Vibe** | Run `vibe --setup`, choose **Launch browser**, and sign in with Mistral. Choose Mistral Vibe when starting a helper. |
 | **Muse Code** | Uses your signed-in Meta subscription and offers Muse Ember and Muse Wonder. Follow the sign-in command on the app's Agents page. |
 
 The app starts each helper itself, from **Start agents** in the project's header. A helper that stops starts again

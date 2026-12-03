@@ -969,7 +969,7 @@ def test_stopping_a_helper_frees_its_function_at_once(tmp_path, quiet):
 
 def test_removing_a_room_helper_releases_its_function_at_the_host(tmp_path, quiet, monkeypatch):
     """A helper's local claim is only a mirror in a room: the host must hear when it is removed, too."""
-    monkeypatch.setattr(agents, "detect", lambda quick=False: [])
+    monkeypatch.setattr(agents, "detect", lambda quick=False, hidden=(): [])
     monkeypatch.setattr(agents.Manager, "_strays", lambda self: set())
     guest_root, host_root = tmp_path / "guest", tmp_path / "host"
     guest_root.mkdir()

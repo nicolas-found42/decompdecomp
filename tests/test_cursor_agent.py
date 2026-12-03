@@ -36,11 +36,17 @@ def test_cursor_private_home_and_permissions_do_not_import_user_mcp(tmp_path, mo
     assert 'personal' in (config / 'mcp.json').read_text()
 
 
-def test_cursor_model_ids_are_preserved_without_guessing_effort():
+def test_cursor_model_ids_are_preserved_and_levels_keep_speed_and_thinking():
     rows = CURSOR.read_models(['Available models', 'auto - Auto (current, default)',
-                               'claude-sonnet-5-thinking-high - Sonnet Thinking', 'Tip: use --model'])
-    assert [r['id'] for r in rows] == ['auto', 'claude-sonnet-5-thinking-high']
-    assert rows[0]['name'] == 'Auto' and not CURSOR.takes_effort
+                               'claude-sonnet-5-thinking-high - Sonnet Thinking',
+                               'claude-sonnet-5-thinking-max - Sonnet Max Thinking',
+                               'claude-sonnet-5-thinking-high-fast - Sonnet Thinking Fast',
+                               'claude-sonnet-5-medium - Sonnet Medium', 'Tip: use --model'])
+    assert [r['id'] for r in rows] == ['auto', 'claude-sonnet-5-thinking-high', 'claude-sonnet-5-thinking-max',
+                                      'claude-sonnet-5-thinking-high-fast', 'claude-sonnet-5-medium']
+    assert rows[0]['name'] == 'Auto' and rows[0]['efforts'] == []
+    assert rows[1]['efforts'] == rows[2]['efforts'] == ['high', 'max']
+    assert rows[3]['efforts'] == ['high'] and rows[4]['efforts'] == ['medium']
 
 
 def test_cursor_stream_events_and_missing_usage():

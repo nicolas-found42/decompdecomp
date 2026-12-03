@@ -10,6 +10,7 @@ from pathlib import Path
 from . import SAID_CHARS, Agent, _node, args_brief, number, tool_name, usage_item
 
 TOKEN_ENV = 'DECOMP_KIMI_TOKEN'
+FORCED_EFFORT_ENV = 'KIMI_MODEL_THINKING_EFFORT'
 # The supported CLI takes -p on argv. Set it inside the existing Node process after reading
 # stdin, so neither the prompt nor the bearer token enters an OS process command line.
 STDIN_LAUNCHER = """const fs=require('node:fs');const {pathToFileURL}=require('node:url');
@@ -44,6 +45,19 @@ def config() -> dict:
         return {}
 
 
+def model_efforts(row: dict) -> list[str]:
+    # Kimi's model switcher applies per-model overrides before reading thinking traits.
+    model = row | (row.get('overrides') or {})
+    levels = model.get('support_efforts') or []
+    capabilities = model.get('capabilities') or []
+    always = 'always_thinking' in capabilities
+    if levels:
+        return list(levels) if always else ['off', *levels]
+    if not always and ('thinking' in capabilities or model.get('adaptive_thinking') is True):
+        return ['on', 'off']
+    return []  # unsupported or always on without adjustable levels
+
+
 def _toml(value):
     """Serialize the provider/model subset as TOML inline values without another dependency."""
     if isinstance(value, dict):
@@ -68,7 +82,9 @@ class KimiCode(Agent):
         return config().get('default_model') or None
 
     def models(self, path, run=True):
-        return [{'id': key, 'name': row.get('display_name') or key, 'note': 'from your Kimi Code configuration'}
+        # Kimi writes the account's managed catalog here, alongside any user-configured providers.
+        return [{'id': key, 'name': row.get('display_name') or key, 'note': 'from your Kimi Code configuration',
+                 'efforts': model_efforts(row)}
                 for key, row in config().get('models', {}).items()]
 
     def session_command(self, exe, workdir, mcp_url, token, model):
@@ -82,9 +98,8 @@ class KimiCode(Agent):
                     builtin_product_skills=False, merge_all_available_skills=False,
                     tools={'enabled': ['mcp__decomp__*']})
         if effort:
-            if effort not in self.efforts:
-                raise ValueError('Choose a supported Kimi effort: low, high or max.')
-            kept['thinking'] = dict(kept.get('thinking') or {}, effort=effort)
+            kept['thinking'] = dict(kept.get('thinking') or {}, enabled=effort != 'off', effort=effort)
+            kept['thinking'].pop('forced_effort', None)
         # Copy only referenced credentials, never user plugins, hooks, MCP servers or instructions.
         for provider in kept.get('providers', {}).values():
             key = (provider.get('oauth') or {}).get('key', '')
@@ -115,6 +130,11 @@ class KimiCode(Agent):
         return [exe, '--output-format', 'stream-json', '--skills-dir', str(empty), '--agent-file', str(profile)] + (['-m', selected] if selected else []), {
             'KIMI_CODE_HOME': str(private), TOKEN_ENV: token, 'KIMI_DISABLE_TELEMETRY': '1',
             'KIMI_CODE_TRUST_WORKSPACE': '1', 'KIMI_LOOP_MAX_STEPS_PER_TURN': '100'}
+
+    def session_environment(self, options, env):
+        if (options.get('model') or '').partition('#')[2]:
+            env.pop(FORCED_EFFORT_ENV, None)
+        return env
 
     def launch_command(self, cmd):
         if Path(cmd[0]).name.lower() in ('node', 'node.exe'):

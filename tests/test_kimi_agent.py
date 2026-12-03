@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from decompnet.agents.kimi import KIMI, TOKEN_ENV
+from decompnet.agents.kimi import FORCED_EFFORT_ENV, KIMI, TOKEN_ENV
 
 
 def test_private_config_preserves_login_but_excludes_user_tools_hooks_and_plugins(tmp_path, monkeypatch):
@@ -53,6 +53,41 @@ enabled = ["Bash"]
         assert (private / 'config.toml').stat().st_mode & 0o777 == 0o600
     assert KIMI.config_model() == 'kimi-code/test'
     assert KIMI.models(None, run=False)[0]['id'] == 'kimi-code/test'
+
+
+def test_model_picker_uses_the_configured_models_thinking_traits(tmp_path, monkeypatch):
+    monkeypatch.setenv('KIMI_CODE_HOME', str(tmp_path))
+    (tmp_path / 'config.toml').write_text('''
+[thinking]
+enabled = true
+forced_effort = "max"
+[models.granular]
+capabilities = ["thinking", "always_thinking"]
+support_efforts = ["low", "high", "max"]
+[models.on_only]
+capabilities = ["thinking", "always_thinking"]
+[models.boolean]
+capabilities = ["thinking"]
+[models.overridden]
+capabilities = ["thinking", "always_thinking"]
+support_efforts = ["high", "max"]
+overrides = { capabilities = ["thinking"], support_efforts = ["medium", "high"] }
+[models.plain]
+capabilities = []
+''')
+    assert {m['id']: m['efforts'] for m in KIMI.models(None)} == {
+        'granular': ['low', 'high', 'max'], 'on_only': [], 'boolean': ['on', 'off'],
+        'overridden': ['off', 'medium', 'high'], 'plain': [],
+    }
+
+    work = tmp_path / 'work'
+    work.mkdir()
+    command, env = KIMI.session_command('kimi', work, 'http://127.0.0.1:1/mcp', 'token', 'overridden#off')
+    assert command[-2:] == ['-m', 'overridden']
+    settings = tomllib.loads((Path(env['KIMI_CODE_HOME']) / 'config.toml').read_text())
+    assert settings['thinking'] == {'enabled': False, 'effort': 'off'}
+    environment = KIMI.session_environment({'model': 'overridden#off'}, {FORCED_EFFORT_ENV: 'max'})
+    assert FORCED_EFFORT_ENV not in environment
 
 
 @pytest.mark.parametrize('newline',['\n','\r\n'])

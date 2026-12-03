@@ -69,3 +69,19 @@ def test_muse_stream_counts_project_tool_intents_and_provider_usage():
         {'input_tokens': 210, 'cached_tokens': 120, 'output_tokens': 45, 'calls': 2}]})
     assert kind == 'usage'
     assert json.loads(usage) == {'input': 90, 'output': 45, 'cache_read': 120, 'turns': 2}
+
+
+def test_muse_uses_selectable_tiers_from_each_catalog_row():
+    rows = muse.MUSE.read_catalog({'models': [
+        {'modelId': 'muse-spark-1.3', 'displayLabel': 'Spark 1.3', 'isDefault': True,
+         'variants': ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']},
+        {'modelId': 'muse-spark-1.2', 'displayLabel': 'Spark 1.2',
+         'variants': ['minimal', 'low', 'medium', 'high', 'xhigh']},
+        {'modelId': 'another-model', 'variants': 'unknown'},
+    ]})
+    assert {row['id']: row['efforts'] for row in rows} == {
+        'muse-spark-1.3': ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+        'muse-spark-1.2': ['minimal', 'low', 'medium', 'high', 'xhigh'],
+        'another-model': [],
+    }
+    assert [row['id'] for row in rows if row['is_default']] == ['muse-spark-1.3']

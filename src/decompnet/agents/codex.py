@@ -3,24 +3,28 @@ and the user's own MCP servers switched off for the run; it prints one JSON even
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
 
-from . import SAID_CHARS, Agent, args_brief, error_text, number, tool_name, usage_item
+from . import SAID_CHARS, Agent, args_brief, error_text, number, read_json, tool_name, usage_item
 
 TOKEN_ENV = "DECOMP_TOKEN"  # the session's token reaches Codex through its environment, never its command line
 TOOL_TIMEOUT = 180  # seconds a tool call may take (a fork's build)
 COMMAND_SHOWN = 80  # characters of a shell command the feed shows
 
 
+def codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
 def codex_config() -> dict:
     """The user's Codex settings (~/.codex/config.toml, or $CODEX_HOME's)."""
     import tomllib
 
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     try:
-        return tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+        return tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
@@ -34,8 +38,34 @@ class Codex(Agent):
     signin = "Run `codex login` once in a terminal."
     docs = "https://github.com/openai/codex"
     family = "gpt"
+    models_args = ("debug", "models")
     takes_effort = True  # Codex's model_reasoning_effort
-    efforts = ("minimal", "low", "medium", "high", "xhigh", "max")
+    efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+
+    def fallback_models(self) -> list[dict]:
+        return self._model_rows(read_json(codex_home() / "models_cache.json").get("models"))
+
+    def read_models(self, lines: list[str]) -> list[dict]:
+        raw = json.loads("\n".join(lines))
+        return self._model_rows(raw.get("models")) if isinstance(raw, dict) else []
+
+    def _model_rows(self, models) -> list[dict]:
+        offered = []
+        for model in models if isinstance(models, list) else []:
+            if not isinstance(model, dict) or model.get("visibility") != "list":
+                continue
+            model_id = model.get("slug")
+            if not isinstance(model_id, str) or not model_id:
+                continue
+            levels = model.get("supported_reasoning_levels") or []
+            offered.append({"id": model_id, "name": model.get("display_name") or model_id,
+                            "note": model.get("description") or "",
+                            "efforts": [level["effort"] for level in levels
+                                        if isinstance(level, dict) and level.get("effort") in self.efforts]})
+        if offered:
+            # The first visible model in Codex's ordered catalog is its recommended default.
+            offered[0]["is_default"] = True
+        return offered
 
     def config_model(self) -> str | None:
         return codex_config().get("model") or None

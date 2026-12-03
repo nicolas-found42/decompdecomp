@@ -194,13 +194,38 @@ $("removePaused").onclick = async () => {
 };
 
 /* ------------------------------------------------------------------ the launcher: agent, model, how many */
-const LZ = { account: "", kind: null, model: "", customModel: false, apiSingleModel: null, apiCustomModel: "", models: [], multiple: false, endpointModels: {}, byKind: {}, count: 1, per: null, effort: "", task: "" };
-const EFFORT_NAMES = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
-const effortField = (a) => (a.takes_effort ? `<label class="field"><span>Effort (how hard the model thinks, for models that offer it)</span><select data-f="effort">${[["", "Model's default"], ...(a.efforts || []).map((e) => [e, EFFORT_NAMES[e] || e])].map(([v, l]) => `<option value="${v}" ${effortOf(a) === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>` : "");
-// an agent that takes an effort (opencode 2, Claude Code) gets it with the model's name: provider/model#high. The
-// launcher keeps the last one picked, which another agent may not offer (Claude Code's xhigh)
-const effortOf = (a) => (a.takes_effort && (a.efforts || []).includes(LZ.effort) ? LZ.effort : "");
-const withEffort = (a, model) => (effortOf(a) && model ? `${model.split("#")[0]}#${effortOf(a)}` : model);
+const LZ = { account: "", kind: null, model: "", customModel: false, apiSingleModel: null, apiCustomModel: "", models: [], multiple: false, endpointModels: {}, accountModels: {}, byKind: {}, count: 1, per: null, effort: "", task: "" };
+const EFFORT_NAMES = { enabled: "Enabled", disabled: "Disabled", none: "None", off: "Off", on: "On", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra" };
+
+function defaultModel(a) {
+  const models = a.models || [];
+  if (a.default_model) {
+    const configured = models.find((m) => m.id === a.default_model) || models.find((m) => m.name === a.default_model);
+    if (configured || !a.catalog_only) return configured;
+  }
+  return models.find((m) => m.is_default) || (a.catalog_only ? models[0] : undefined);
+}
+function selectedEfforts(a, model = LZ.model) {
+  let rows;
+  if (a.uses_endpoints) {
+    const selections = LZ.multiple ? LZ.models : LZ.apiSingleModel ? [LZ.apiSingleModel] :
+      (S.st.settings.endpoints || []).filter((e) => LZ.eps.includes(e.id)).map((e) => ({ endpoint: e.id, model: e.model }));
+    rows = selections.map((s) => (LZ.endpointModels[s.endpoint] || []).find((m) => m.id === s.model));
+  } else {
+    const models = a.models || [];
+    rows = LZ.multiple ? LZ.models.map((id) => models.find((m) => m.id === id)) :
+      [model ? models.find((m) => m.id === model) : defaultModel(a)];
+  }
+  const first = rows[0]?.efforts || [];
+  return first.filter((e) => rows.every((row) => row?.efforts?.includes(e)));
+}
+function effortField(a) {
+  const efforts = selectedEfforts(a);
+  if (!efforts.length) return "";
+  return `<label class="field"><span>Reasoning effort</span><select data-f="effort"><option value="">Model's default</option>${efforts.map((e) => `<option value="${esc(e)}" ${LZ.effort === e ? "selected" : ""}>${esc(EFFORT_NAMES[e] || e)}</option>`).join("")}</select></label>`;
+}
+const effortOf = (a, model = LZ.model) => selectedEfforts(a, model).includes(LZ.effort) ? LZ.effort : "";
+const withEffort = (a, model) => effortOf(a, model) ? `${model || defaultModel(a).id}#${effortOf(a, model)}` : model;
 function launcherInit() {
   if (LZ.kind || !S.st) return;
   const l = S.st.settings.launcher || {};
@@ -209,7 +234,9 @@ function launcherInit() {
   // can break it)
   const first = S.st.agents.find((a) => a.recommended) || S.st.agents[0];
   LZ.kind = known ? known.id : first ? first.id : null;
-  LZ.model = known && l.model !== "__all_models" ? (l.model || "") : "";
+  const [savedModel, savedEffort] = String(l.model || "").split("#");
+  LZ.model = known && savedModel !== "__all_models" ? savedModel : "";
+  LZ.effort = known ? (l.effort || savedEffort || "") : "";
   LZ.models = known && Array.isArray(l.models) ? l.models.map((m) => typeof m === "string" ? m : ({ endpoint: String(m.endpoint), model: String(m.model) })) : [];
   LZ.multiple = !!(known && (l.multiple || l.model === "__all_models" || LZ.models.length));
   LZ.apiSingleModel = known && l.api_model ? { endpoint: String(l.api_model.endpoint), model: String(l.api_model.model) } : null;
@@ -223,12 +250,13 @@ function launcherInit() {
   if (LZ.apiSingleModel && !live.has(LZ.apiSingleModel.endpoint)) LZ.apiSingleModel = null;
 }
 function modelOptions(a) {
-  const recent = (S.st.settings.recent_models || {})[a.id] || [];
-  const opts = [{ id: "", name: a.uses_accounts && LZ.account ? "Account’s default" : a.default_model ? `Default · ${a.default_model}` : "Default", note: "" }];
+  const recent = a.catalog_only ? [] : ((S.st.settings.recent_models || {})[a.id] || []).map((m) => m.split("#")[0]);
+  const defaultName = a.catalog_only ? defaultModel(a)?.name : a.default_model;
+  const opts = [{ id: "", name: a.uses_accounts && LZ.account ? "Account’s default" : defaultName ? `Default · ${defaultName}` : "Default", note: "" }];
   for (const m of a.models || []) opts.push({ id: m.id, name: m.name, note: m.note || "" });
   for (const r of recent) if (!opts.some((o) => o.id === r)) opts.push({ id: r, name: r, note: "used before" });
   opts.push({ id: "__multiple", name: "Multiple models", note: "" });
-  opts.push({ id: "__other", name: "Another model…", note: "" });
+  if (!a.catalog_only) opts.push({ id: "__other", name: "Another model…", note: "" });
   return opts;
 }
 function selectableModels(a) {
@@ -246,7 +274,7 @@ function selectableModels(a) {
     return listed;
   }
   const listed = [...(a.models || [])];
-  if (!listed.length) for (const model of LZ.models) if (typeof model === "string" && !listed.some((m) => m.id === model)) {
+  if (!a.catalog_only && !listed.length) for (const model of LZ.models) if (typeof model === "string" && !listed.some((m) => m.id === model)) {
     listed.push({ id: model, name: model, note: "typed model" });
   }
   return listed;
@@ -284,13 +312,12 @@ async function startAgents(a, model, count, btn, extra = {}, models = []) {
     if (a.uses_accounts && LZ.account) options.account_id = LZ.account;
     if (models.length) options.models = models;
     if (LZ.multiple) options.multiple_models = true;
-    else if (model && !a.uses_endpoints) options.model = withEffort(a, model);
+    else if (!a.uses_endpoints && (model || effortOf(a))) options.model = withEffort(a, model);
     if ((a.uses_endpoints || models.length) && effortOf(a)) options.effort = effortOf(a);
-    else if (effortOf(a) && !model && !models.length) throw new Error("pick a model to set its effort");
     if (LZ.per) options.per_session = LZ.per;
     if (LZ.task) options.task = LZ.task;
     await api("/api/agents/start", { method: "POST", body: { kind: a.id, slug: S.slug, count, options } });
-    S.st.settings.launcher = { account_id: options.account_id || "", kind: a.id, model: model || "", models, multiple: LZ.multiple, count,
+    S.st.settings.launcher = { account_id: options.account_id || "", kind: a.id, model: model || "", effort: effortOf(a), models, multiple: LZ.multiple, count,
       ...(a.uses_endpoints && LZ.apiSingleModel ? { api_model: LZ.apiSingleModel } : {}),
       ...(a.uses_endpoints ? { endpoints: LZ.eps || [] } : {}) };
     if (model && !a.uses_endpoints) {
@@ -317,7 +344,22 @@ function renderLauncher(box, compact = true) {
   if (!box || !S.st) return;
   launcherInit();
   const list = [...S.st.agents].sort((x, y) => y.recommended - x.recommended);
-  const a = list.find((x) => x.id === LZ.kind) || list[0];
+  let a = list.find((x) => x.id === LZ.kind) || list[0];
+  if (a.uses_accounts && LZ.account && (S.st.settings.agent_accounts || []).some((v) => v.id === LZ.account && v.kind === a.id)) {
+    const account = LZ.account;
+    if (!LZ.accountModels[account]) {
+      LZ.accountModels[account] = { models: [], default_model: "" };
+      api(`/api/agent-accounts/models?kind=${encodeURIComponent(a.id)}&id=${encodeURIComponent(account)}`).then((catalog) => {
+        LZ.accountModels[account] = catalog;
+        if (box.isConnected && LZ.account === account) renderLauncher(box, compact);
+      }).catch((e) => toast(esc(e.message), "err"));
+    }
+    a = { ...a, ...LZ.accountModels[account] };
+  }
+  if (a.catalog_only && !a.models?.some((m) => m.id === LZ.model)) {
+    LZ.model = "";
+    LZ.customModel = false;
+  }
   const kinds = list.map((x) => `<button type="button" class="lz-kind ${x.id === a.id ? "on" : ""}" data-k="${esc(x.id)}">
       <b>${esc(x.name)}</b><span>${x.uses_endpoints ? `${x.recommended ? "Recommended · " : ""}any model with an API key` : x.installed ? esc(x.version ? x.version.replace(/\s*\(.*\)/, "") : x.vendor) : "not installed"}</span>
       ${x.installed || x.uses_endpoints ? "" : `<em>install</em>`}</button>`).join("");
@@ -358,12 +400,12 @@ function renderLauncher(box, compact = true) {
   } else {
     const opts = modelOptions(a), available = selectableModels(a);
     const known = opts.some((o) => o.id === LZ.model);
-    const custom = LZ.customModel || (!known && !!LZ.model);
-    LZ.models = LZ.models.filter((id) => available.some((m) => m.id === id));
+    const custom = !a.catalog_only && (LZ.customModel || (!known && !!LZ.model));
+    if (available.length || a.catalog_only) LZ.models = LZ.models.filter((id) => available.some((m) => m.id === id));
     body = `<label class="field"><span>Model</span><select data-f="model">${opts.map((o) => `<option value="${esc(o.id)}" ${(!LZ.multiple && (custom ? o.id === "__other" : o.id === LZ.model)) || (LZ.multiple && o.id === "__multiple") ? "selected" : ""}>${esc(o.name)}${o.note ? ` — ${esc(o.note)}` : ""}</option>`).join("")}</select></label>
       ${LZ.multiple ? `<div class="field"><span>Choose models</span><div class="lz-models">${available.map((m) => `<label class="check inline"><input type="checkbox" data-model-choice="${esc(m.id)}" ${LZ.models.includes(m.id) ? "checked" : ""}><span><b>${esc(m.name)}</b>${m.note ? ` <span class="muted small">${esc(m.note)}</span>` : ""}</span></label>`).join("")}</div>
       <span class="muted small" data-model-limit>Each selected model gets ${LZ.count} session${LZ.count === 1 ? "" : "s"}.</span>
-      ${!(a.models || []).length ? `<div class="row"><input data-f="manual-model" class="mono" placeholder="Model name"><button type="button" class="ghost small-btn" data-act="add-cli-model">Add model</button></div>` : ""}</div>` : ""}
+      ${!a.catalog_only && !(a.models || []).length ? `<div class="row"><input data-f="manual-model" class="mono" placeholder="Model name"><button type="button" class="ghost small-btn" data-act="add-cli-model">Add model</button></div>` : ""}</div>` : ""}
       <input data-f="custom" class="mono lz-custom" placeholder="model name, as ${esc(a.name)} calls it" value="${custom ? esc(LZ.model) : ""}" ${custom ? "" : "hidden"}>
       ${effortField(a)}`;
   }
@@ -406,7 +448,7 @@ function renderLauncher(box, compact = true) {
       return;
     }
     const saved = S.st.settings.launcher || {};
-    LZ.model = saved.kind === LZ.kind && saved.model !== "__all_models" ? saved.model || "" : "";
+    LZ.model = saved.kind === LZ.kind && saved.model !== "__all_models" ? (saved.model || "").split("#")[0] : "";
     LZ.customModel = false;
     LZ.apiSingleModel = saved.kind === LZ.kind && saved.api_model ? { ...saved.api_model } : null;
     LZ.models = saved.kind === LZ.kind && Array.isArray(saved.models) ? saved.models.map((m) => typeof m === "string" ? m : ({ endpoint: String(m.endpoint), model: String(m.model) })) : [];
@@ -420,7 +462,7 @@ function renderLauncher(box, compact = true) {
     if (btn) {
       btn.textContent = launchLabel(a, LZ.model, LZ.count, LZ.models);
       const total = (LZ.multiple ? LZ.models.length : 1) * LZ.count;
-      btn.disabled = (LZ.multiple && !LZ.models.length) || total > MAX_PER_START;
+      btn.disabled = (a.catalog_only && !a.models?.length) || (LZ.multiple && !LZ.models.length) || total > MAX_PER_START;
     }
     const limit = box.querySelector("[data-model-limit]");
     if (limit) limit.textContent = `Each selected model gets ${LZ.count} session${LZ.count === 1 ? "" : "s"}.`;
@@ -459,7 +501,7 @@ function renderLauncher(box, compact = true) {
         const item = selectableModels(a).find((m) => m.id === x.dataset.modelChoice);
         return a.uses_endpoints ? { endpoint: item.endpoint, model: item.model } : x.dataset.modelChoice;
       });
-      label();
+      rerender();
     };
   });
   const eff = box.querySelector('[data-f="effort"]');
@@ -509,6 +551,8 @@ function renderLauncher(box, compact = true) {
   const again = box.querySelector('[data-act="detect"]');
   if (again) again.onclick = async () => {
     again.disabled = true;
+    LZ.accountModels = {};
+    LZ.endpointModels = {};
     await api("/api/agents/detect", { method: "POST" }).catch((e) => toast(esc(e.message), "err"));
     await loadState();  // (it asks again by itself until the look is done)
   };

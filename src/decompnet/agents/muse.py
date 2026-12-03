@@ -7,8 +7,10 @@ import os
 import sys
 import threading
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import SAID_CHARS, Agent, number, read_json, tool_name, usage_item
+from .stdio_catalog import StdioCatalog
 
 PROMPT_FILE = 'prompt.txt'
 MCP_AUTHORIZATION = 'DECOMP_MUSE_MCP_AUTHORIZATION'
@@ -69,10 +71,27 @@ class MuseCode(Agent):
     takes_effort = True
     efforts = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 
-    def models(self, path: str | None, run: bool = True) -> list[dict]:
-        return [{'id': model, 'name': name, 'note': 'Muse Code subscription'} for model, name in (
-            ('muse-ember-1.0', 'Muse Ember'), ('muse-wonder-1.0', 'Muse Wonder'),
-        )]
+    def discover_models(self, path: str) -> list[dict]:
+        env = self.session_environment({}, os.environ)
+        command = [path, 'serve', '--provider', 'meta', '--preset', 'empty', '--no-session-log',
+                   '--disable-shell', '--disable-write']
+        with TemporaryDirectory(prefix='decomp-muse-catalog-') as directory:
+            with StdioCatalog(command, cwd=Path(directory), env=env) as catalog:
+                catalog.call('initialize', {'clientInfo': {'name': 'decompdecomp', 'version': '1'}})
+                catalog.notify('initialized')
+                result = catalog.call('model/list')
+        return self.read_catalog(result)
+
+    @staticmethod
+    def read_catalog(result: dict) -> list[dict]:
+        models = []
+        for row in result.get('models') or []:
+            if not isinstance(row, dict) or not (model := row.get('modelId')):
+                continue
+            efforts = row.get('variants')
+            models.append({'id': model, 'name': row.get('displayLabel') or model, 'note': 'Muse Code subscription',
+                           'efforts': efforts if isinstance(efforts, list) else [], 'is_default': row.get('isDefault') is True})
+        return models
 
     @property
     def signin(self) -> str:

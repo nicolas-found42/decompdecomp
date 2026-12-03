@@ -15,14 +15,11 @@ from decompnet.hostenv import NO_WINDOW
 
 from ... import agents as kinds
 from ... import hostenv, linuxvm, toolchains
-from ...agents import api_anthropic
-from ...agents.api import endpoint_key
+from ...agents.api_catalog import endpoint_effort, endpoint_models
 from ...network import NetworkError
 from .. import agents
 from ..support import session_options, spread_sessions
 from . import App
-
-MAX_ENDPOINT_MODELS = 100  # an endpoint may list hundreds; the launcher shows this many at most
 
 
 def register(app: App) -> None:
@@ -93,6 +90,7 @@ def register(app: App) -> None:
             if proc.wait() != 0:
                 raise RuntimeError(f"the installer exited with code {proc.returncode}")
             kinds.known_versions.pop(kind.id, None)
+            kinds.refresh_model_catalogs()
             manager.refresh_detected(wait=True)  # the launcher shows it, with its models, when the job is done
             return {"kind": kind.id}
         return JSONResponse({"job": jobs.start("agent-install", work)})
@@ -102,8 +100,21 @@ def register(app: App) -> None:
         """Look again which agents are installed and their models (a sign-in since): in the background."""
         if (bad := guard(request, write=True)):
             return bad
+        kinds.refresh_model_catalogs()
         manager.refresh_detected()
         return JSONResponse({"detecting": True})
+
+    @mcp.custom_route("/api/agent-accounts/models", methods=["GET"])
+    async def api_account_models(request: Request) -> Response:
+        if (bad := guard(request)):
+            return bad
+        try:
+            kind = kinds.get(request.query_params.get("kind", ""))
+            options = settings.account_options(kind.id, request.query_params.get("id", ""))
+            models = await call(kind.account_models, agents._which(kind.command), options["account_dir"])
+            return JSONResponse({"models": models, "default_model": kind.default_model(options)})
+        except ValueError as error:
+            return fail(error)
 
     @mcp.custom_route("/api/endpoints/models", methods=["GET"])
     async def api_endpoint_models(request: Request) -> Response:
@@ -113,21 +124,8 @@ def register(app: App) -> None:
         entry = settings.endpoint(request.query_params.get("id", ""))
         if entry is None:
             return fail(ValueError("that API endpoint is no longer saved; choose it again"))
-        url, headers = entry["base_url"].rstrip("/") + "/models", {}
-        if key := endpoint_key(entry):
-            headers = {"Authorization": f"Bearer {key}"}
-        if api_anthropic.is_native(entry):  # Anthropic's own API lists models with its own headers
-            url, headers = api_anthropic.models_request(entry)
         try:
-            response = await call(lambda: httpx.get(url, headers=headers, timeout=10))
-            response.raise_for_status()
-            payload = response.json()
-            rows = payload.get("data", []) if isinstance(payload, dict) else []
-            if not isinstance(rows, list):
-                rows = []
-            models = [{"id": str(row["id"]), "name": str(row.get("name") or row.get("display_name") or row["id"])}
-                      for row in rows if isinstance(row, dict) and row.get("id")]
-            return JSONResponse({"models": models[:MAX_ENDPOINT_MODELS]})
+            return JSONResponse({"models": await call(endpoint_models, entry)})
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, TypeError):
             return JSONResponse({"models": [], "unavailable": True})
 
@@ -172,9 +170,11 @@ def register(app: App) -> None:
                 options.update(settings.account_options(kind, str(given["account_id"])))
             net.project_row(slug)
             net.warm_briefs_soon(slug)  # ready before the helpers' first claims
-            if given.get("effort") in kinds.get(kind).efforts:  # an endpoint helper's (the others' rides on the model)
-                options["effort"] = given["effort"]
-            if kinds.get(kind).uses_endpoints:
+            adapter = kinds.get(kind)
+            effort = given.get("effort")
+            if effort is not None and not isinstance(effort, str):
+                raise ValueError("Choose a reasoning effort from the model's picker.")
+            if adapter.uses_endpoints:
                 if requested_models:
                     if any(not isinstance(model, dict) or not model.get("endpoint") for model in requested_models):
                         raise ValueError("choose API models from a saved endpoint")
@@ -189,47 +189,56 @@ def register(app: App) -> None:
                                      and sess.state in agents.LIVE and not sess.stop.is_set())
                         if entry.get("max_sessions") and active + needed > int(entry["max_sessions"]):
                             raise ValueError(f"{entry['name']} allows {entry['max_sessions']} sessions at once; reduce the selected models or stop a session")
-                    ids = []
-                    for eid, model in choices:
-                        entry = entries[eid]
-                        ids.extend(manager.start(kind, slug, count, options | session_options(entry, effort=options.get("effort")) | {
-                            "model": model, "picked_model": model}))
+                    plan = [(entries[eid], model, count) for eid, model in choices]
                     picked = list(dict.fromkeys(eid for eid, _ in choices))
                 else:
                     picked = [str(e) for e in (given.get("endpoints") or ([given["endpoint"]] if given.get("endpoint") else []))]
-                    plan = spread_sessions(settings, manager, picked, count, given)
-                    ids = []
-                    for entry, n in plan:
-                        entry_options = options | session_options(entry, effort=options.get("effort"))
-                        if given.get("model"):
-                            chosen = str(given["model"])
-                            entry_options["model"] = chosen
-                            entry_options["picked_model"] = chosen
-                        ids.extend(manager.start(kind, slug, n, entry_options))
-            elif requested_models:
+                    spread = spread_sessions(settings, manager, picked, count, given)
+                    plan = [(entry, given.get("model") or entry["model"], n) for entry, n in spread]
+                starts = []
+                for entry, model, n in plan:
+                    selected = endpoint_effort(entry, model, effort)
+                    params = session_options(entry | {"model": model}, effort=selected, use_saved_effort=False)
+                    if requested_models or given.get("model"):
+                        params["picked_model"] = model
+                    starts.append((n, options | params))
+            else:
                 if any(not isinstance(model, str) for model in requested_models):
                     raise ValueError("API endpoint/model selections are only valid for API agents")
-                found = next((row for row in manager.detected() if row["id"] == kind), None)
-                model_ids = {str(model["id"]) for model in (found or {}).get("models", [])
-                             if isinstance(model, dict) and model.get("id")}
-                missing = [model for model in requested_models if model not in model_ids]
-                if missing and model_ids:
-                    raise ValueError("some selected models are no longer available; look again for installed agents and their models")
-                ids = []
-                for model in requested_models:
-                    if isinstance(model, dict):
-                        raise ValueError("API model selections are only valid for API agents")
-                    if options.get("effort"):
-                        model = f"{model.split('#')[0]}#{options['effort']}"
-                    ids.extend(manager.start(kind, slug, count, options | {"model": model}))
-            else:
-                ids = manager.start(kind, slug, count, options)
+                found = next((row for row in manager.detected() if row["id"] == adapter.id), {})
+                rows = found.get("models", [])
+                if options.get("account_id"):
+                    rows = await call(adapter.account_models, agents._which(adapter.command), options["account_dir"])
+                available = {row["id"]: row for row in rows if adapter.picker_model_allowed(row["id"])}
+                default = adapter.default_model(options) if options.get("account_id") else found.get("default_model")
+                starts = []
+                for selection in requested_models or [options.get("model", "")]:
+                    if not isinstance(selection, str):
+                        raise ValueError("Choose a model name.")
+                    base, _, suffix = selection.partition("#")
+                    if not base and adapter.catalog_only:
+                        base = default if default in available else next(iter(available), "")
+                    if (adapter.catalog_only or (requested_models and available)) and base not in available:
+                        raise ValueError("Some selected models are no longer available; refresh the agent's models and choose again.")
+                    level = effort or suffix
+                    params = options.copy()
+                    if level:
+                        if level not in available.get(base, {}).get("efforts", []):
+                            raise ValueError(f"{base or 'The default model'} does not offer {level} effort.")
+                        params["effort"] = level
+                    if base:
+                        params["model"] = f"{base}#{level}" if level else base
+                    starts.append((count, params))
+            ids = [sid for n, params in starts for sid in manager.start(kind, slug, n, params)]
         except (NetworkError, ValueError) as e:
             return fail(e)
         # remembered, so the next start is one click; models typed in come back as suggestions
         model = str(options.get("model") or "")
+        if not adapter.uses_endpoints:
+            model, _, suffix = model.partition("#")
+            effort = effort or suffix
         settings.data["launcher"] = {"kind": kind, "model": model, "models": requested_models,
-                                     "multiple": bool(given.get("multiple_models")), "count": count,
+                                     "multiple": bool(given.get("multiple_models")), "count": count, "effort": effort or "",
                                      "account_id": options.get("account_id") or ""} | (
                                          {"endpoints": picked} if picked else {})
         if kinds.get(kind).uses_endpoints and model and picked:

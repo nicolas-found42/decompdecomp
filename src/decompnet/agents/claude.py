@@ -6,13 +6,16 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-from . import SAID_CHARS, Agent, args_brief, number, read_json, tool_name, usage_item
+from decompnet.hostenv import NO_WINDOW
 
-# Claude Code's aliases always point at Anthropic's latest model of each kind; the full names below them keep one
-# version, newest first (`claude --model` takes either). A model missing here: "Another model…" takes any name.
+from . import MODELS_TIMEOUT, SAID_CHARS, Agent, args_brief, cli_argv, number, read_json, tool_name, usage_item
+
+# The cold picker offers familiar aliases and pins while the CLI fetches the account's catalog.
 CLAUDE_MODELS = [("fable", "Fable", "Anthropic's most capable model"), ("opus", "Opus", "very capable"),
                  ("sonnet", "Sonnet", "fast and capable, cheaper"), ("haiku", "Haiku", "fastest, cheapest")]
 CLAUDE_VERSIONS = ["claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8",
@@ -50,10 +53,70 @@ class ClaudeCode(Agent):
     takes_effort = True  # `claude --effort`: the launcher sends it with the model's name ("opus#high")
     efforts = ("low", "medium", "high", "xhigh", "max")
 
-    def models(self, path: str | None, run: bool = True) -> list[dict]:
-        """Its aliases (always the newest of each kind), then each version on its own."""
-        return ([{"id": i, "name": n, "note": note} for i, n, note in CLAUDE_MODELS]
-                + [{"id": i, "name": version_name(i), "note": PINNED_NOTE} for i in CLAUDE_VERSIONS])
+    def fallback_models(self) -> list[dict]:
+        return ([{"id": i, "name": n, "note": note, "efforts": []} for i, n, note in CLAUDE_MODELS]
+                + [{"id": i, "name": version_name(i), "note": PINNED_NOTE, "efforts": []} for i in CLAUDE_VERSIONS])
+
+    def discover_models(self, path: str) -> list[dict]:
+        return self._account_catalog(path, dict(os.environ))
+
+    def discover_account_models(self, path: str, config_dir: str) -> list[dict]:
+        """The named sign-in has its own model entitlement and settings."""
+        env = self.session_environment({"account_id": True, "account_dir": config_dir}, dict(os.environ))
+        return self._account_catalog(path, env)
+
+    def _account_catalog(self, path: str, env: dict) -> list[dict]:
+        """Ask the SDK's initialize message for supportedModels without starting a model turn."""
+        request = {"type": "control_request", "request_id": "decomp-models", "request": {"subtype": "initialize"}}
+        command = [path, "-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
+                   "--no-session-persistence", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+                   "--setting-sources", "user", "--settings", '{"disableAllHooks":true}',
+                   "--disable-slash-commands", "--tools", ""]
+        with tempfile.TemporaryDirectory() as workdir:
+            result = subprocess.run(cli_argv(command), input=json.dumps(request) + "\n", capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace", cwd=workdir, env=env,
+                                    timeout=MODELS_TIMEOUT, creationflags=NO_WINDOW, check=True)
+        return self.read_models(result.stdout.splitlines())
+
+    def read_models(self, lines: list[str]) -> list[dict]:
+        for line in lines:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("type") != "control_response":
+                continue
+            control = event.get("response")
+            if not isinstance(control, dict) or control.get("request_id") != "decomp-models":
+                continue
+            response = control.get("response")
+            if isinstance(response, dict) and isinstance(response.get("models"), list):
+                return self._model_rows(response["models"])
+        return []
+
+    def _model_rows(self, models: list) -> list[dict]:
+        available, pins = {}, {}
+        default_id = None
+        for model in models:
+            if not isinstance(model, dict) or not isinstance(model.get("value"), str) or not model["value"]:
+                continue
+            model_id, resolved = model["value"], model.get("resolvedModel")
+            levels = model.get("supportedEffortLevels")
+            efforts = [level for level in levels if level in self.efforts] if isinstance(levels, list) else []
+            if model_id == "default":
+                default_id = resolved if isinstance(resolved, str) else None
+            else:
+                available[model_id] = {"id": model_id, "name": model.get("displayName") or model_id,
+                                       "note": model.get("description") or "", "efforts": efforts}
+            # The CLI accepts full names too. Keep exact version choices for what a live alias resolves to.
+            if isinstance(resolved, str) and resolved and resolved != model_id:
+                label = version_name(resolved) if resolved.startswith("claude-") else resolved
+                pins.setdefault(resolved, {"id": resolved, "name": label, "note": PINNED_NOTE, "efforts": efforts})
+        for model_id, pin in pins.items():
+            available.setdefault(model_id, pin)
+        if default_id in available:
+            available[default_id]["is_default"] = True
+        return list(available.values())
 
     def config_model(self) -> str | None:
         folder = os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"

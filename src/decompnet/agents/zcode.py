@@ -11,10 +11,13 @@ tools; the settings file replaces the user's MCP servers and plugins for the ses
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from . import SAID_CHARS, Agent, args_brief, error_text, number, tool_name, usage_item
+from . import SAID_CHARS, Agent, args_brief, error_text, number, read_json, tool_name, usage_item
+from .stdio_catalog import StdioCatalog
 
 MCP_SERVER = "decomp"  # the app's MCP server, and the prefix of its tools (mcp__decomp__claim_function)
 PROMPT_FILE = "prompt.md"  # a text-like extension: zcode inlines it instead of handing the model a path to read
@@ -45,15 +48,14 @@ DISALLOWED = " ".join((
     "mcp__node_repl__js", "mcp__node_repl__js_reset", "mcp__node_repl__js_add_node_module_dir",
     "Agent", "Task", "Skill", "CreateWorkflow", "AmendWorkflow", "FillWorkflowHole", "submit_result",
 ))
-# zcode has no `models` command: these are the Z.ai plans' models, as agent-watch lists them. Provider ids are
-# account/plan-specific, so the launcher also takes a typed name.
-ZCODE_MODELS = (("account:zai-start-plan/GLM-5.3", "GLM-5.3", "Start Plan"),
-                ("account:zai-start-plan/GLM-5.3-Flash", "GLM-5.3-Flash", "Start Plan"),
-                ("account:zai-individual-coding-plan/GLM-5.3", "GLM-5.3", "Coding Plan"),
-                ("account:zai-individual-coding-plan/GLM-5.3-Flash", "GLM-5.3-Flash", "Coding Plan"))
 # zcode's permanent model/effort errors: trying again with the same helper can't help.
 FATAL = ("Unsupported reasoning effort", "does not support reasoning effort", "Invalid prompt model selection",
          "Cannot apply --effort without a current model")
+
+
+def model_ref(ref: dict) -> str | None:
+    provider, model = ref.get("providerId"), ref.get("modelId")
+    return f"{provider}/{model}" if provider and model else None
 
 
 class Zcode(Agent):
@@ -66,11 +68,38 @@ class Zcode(Agent):
     docs = "https://github.com/kingsword09/zcode-cli"
     family = "glm"
     takes_effort = True
-    efforts = ("low", "high", "max")  # Z.ai's GLM models' levels (zcode's --effort also takes auto)
+    efforts = ("low", "high", "max")  # compatibility with saved helpers; each picker entry has its own choices
 
-    def models(self, path: str | None, run: bool = True) -> list[dict]:
-        """The Z.ai plans' models; a user on another plan types its provider/model."""
-        return [{"id": i, "name": n, "note": note} for i, n, note in ZCODE_MODELS]
+    def config_model(self) -> str | None:
+        desktop = read_json(Path.home() / ".zcode/v2/setting.json")
+        base = Path(os.environ.get("ZCODE_DATA_BASE_DIR") or desktop.get("dataBaseDir") or Path.home())
+        path = Path(os.environ.get("ZCODE_PERSONAL_PROVIDER_CONFIG_FILE") or base / ".zcode/v2/provider_config.json")
+        return model_ref((read_json(path).get("config") or {}).get("defaultModelSelection") or {})
+
+    def discover_models(self, path: str) -> list[dict]:
+        # A deferred session returns the same account-scoped registry as ZCode's picker without sending a prompt.
+        with TemporaryDirectory(prefix="decomp-zcode-catalog-") as folder:
+            workdir = Path(folder).resolve()
+            settings = workdir / SETTINGS_FILE
+            settings.write_text(
+                json.dumps({"features": {"mcp": False}, "plugins": {"enabled": False},
+                            "skills": {"enabled": False}, "hooks": {"enabled": False}}), encoding="utf-8",
+            )
+            with StdioCatalog([path, "app-server"], cwd=workdir, jsonrpc=False,
+                              env=dict(os.environ, ZCODE_CLI_SETTINGS_FILE=str(settings)),
+                              server_requests={"session/requestRuntimePreferences": {"nativeSearchEnhancementsEnabled": False}}) as rpc:
+                snapshot = rpc.call("session/create", {"workspace": {"workspacePath": str(workdir), "workspaceKey": str(workdir)},
+                                     "persistence": "deferred", "titleGenerationEnabled": False, "mcpServers": []})
+        rows = ((snapshot.get("settings") or {}).get("model") or {}).get("available") or []
+        models = []
+        for row in rows:
+            model = model_ref(row.get("ref") or {})
+            if model and not row.get("disabledReason"):
+                levels = (row.get("reasoning") or {}).get("levels") or []
+                models.append({"id": model, "name": row.get("label") or row["ref"]["modelId"],
+                               "note": row.get("providerLabel") or row["ref"]["providerId"],
+                               "efforts": [level["value"] for level in levels if level.get("value")]})
+        return models
 
     def session_command(self, exe: str, workdir: Path, mcp_url: str, token: str, model: str) -> tuple[list[str], dict]:
         settings = {

@@ -339,11 +339,11 @@ class Settings:
                 "launcher": _launcher(self.data.get("launcher") or {}), "recent_models": self.data.get("recent_models") or {}}
 
 
-def session_options(entry: dict, *, effort: str | None = None) -> dict:
+def session_options(entry: dict, *, effort: str | None = None, use_saved_effort: bool = True) -> dict:
     """What a built-in agent session needs from its endpoint."""
     out = {"endpoint": entry.get("id") or "", "provider": entry["provider"], "base_url": entry["base_url"],
            "model": entry["model"], "provider_name": entry["name"]}
-    if effort or entry.get("reasoning_effort"):
+    if effort or (use_saved_effort and entry.get("reasoning_effort")):
         out["effort"] = effort or entry["reasoning_effort"]
     if key := endpoint_key(entry):
         out["api_key"] = key

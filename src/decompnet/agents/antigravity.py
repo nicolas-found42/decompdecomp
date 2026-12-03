@@ -39,6 +39,8 @@ class Antigravity(Agent):
     aliases = ("gemini", "agy")
     family = "gemini"
     models_args = ("models",)
+    takes_effort = True
+    efforts = ("low", "medium", "high", "xhigh", "max")
     # it otherwise finds MCP tools on demand (an extra step each, through its generic dispatcher): decompdecomp's
     # tools are all there is to the job, so they are loaded up front
     tool_meta = {"antigravity/alwaysLoad": True}
@@ -46,7 +48,22 @@ class Antigravity(Agent):
     def read_models(self, lines: list[str]) -> list[dict]:
         """`agy models`: "<slug>\\t<name>" per model."""
         rows = [r.split("\t", 1) for r in lines if re.fullmatch(r"[\w.:-]+\t.+", r)]
-        return [{"id": slug, "name": name.strip(), "note": slug.split("-", 1)[0]} for slug, name in rows]
+        variants = {}
+        for slug, _ in rows:
+            base, _, level = slug.rpartition("-")
+            if level in self.efforts:
+                variants.setdefault(base, set()).add(level)
+        models = []
+        for slug, name in rows:
+            levels = variants.get(self._model_base(slug), ())
+            note = "Planner and executor in agy /model" if slug.startswith("gemini-pro-orchestrator") else slug.split("-", 1)[0]
+            models.append({"id": slug, "name": name.strip(), "note": note,
+                           "efforts": [level for level in self.efforts if level in levels]})
+        return models
+
+    def _model_base(self, slug: str) -> str:
+        base, _, effort = slug.rpartition("-")
+        return base if effort in self.efforts else slug
 
     def config_model(self) -> str | None:
         return read_json(agy_settings()).get("model") or None
@@ -69,7 +86,13 @@ class Antigravity(Agent):
             "serverUrl": mcp_url, "headers": {"Authorization": f"Bearer {token}"}}}}), encoding="utf-8")
         cmd = [exe, "--output-format", "stream-json", "--input-format", "stream-json", "--print-timeout",
                AGY_PRINT_TIMEOUT]
-        return cmd + (["--model", model] if model else []), {}
+        name, _, effort = (model or "").partition("#")
+        if name and effort in self.efforts:
+            # A native variant may already encode a different effort; `agy` rejects a conflicting --effort.
+            name = f"{self._model_base(name)}-{effort}"
+        if name:
+            cmd += ["--model", name]
+        return cmd, {}
 
     def stdin(self, prompt: str) -> str:
         """One stream-json user message."""

@@ -12,6 +12,7 @@ from pathlib import Path
 from . import SAID_CHARS, Agent, args_brief, error_text, number, read_json, tool_name, usage_item
 
 ZEN = "opencode/"  # OpenCode Zen's models: their names start with it, and opencode's default is one of them
+GO_PROVIDER = "opencode-go"
 STANDALONE_FROM = 2  # the major version that runs sessions in a shared service unless told --standalone
 PLACEHOLDER = "Unexpected server error"  # its JSON error when the log line says what failed
 MCP_SERVER = "decompdecomp"  # the app's MCP server, in the config and in the plugin that waits for it
@@ -35,26 +36,48 @@ class Opencode(Agent):
     id = "opencode"
     name = "opencode"
     command = "opencode"
-    vendor = "any provider (DeepSeek, Qwen, Kimi, ...)"
+    vendor = "OpenCode Go"
     install = "curl -fsSL https://opencode.ai/install | bash"
     windows_install = "npm install -g opencode-ai"
-    signin = "Run `opencode auth login` once to add a provider (DeepSeek, OpenRouter, ...)."
+    signin = "In opencode, run /connect and connect your OpenCode Go account."
     docs = "https://opencode.ai"
-    models_args = ("models",)
+    models_args = ("models", GO_PROVIDER, "--verbose")
+    catalog_only = True
     takes_effort = True  # opencode 2 picks a model's reasoning effort as a variant of it: provider/model#high
 
     def read_models(self, lines: list[str]) -> list[dict]:
-        """`opencode models`: "<provider>/<model>" per model."""
-        rows = [r for r in lines if re.fullmatch(r"[\w.-]+/[\w.:/-]+", r)]
-        return [{"id": r, "name": r.split("/", 1)[1], "note": r.split("/", 1)[0]} for r in rows]
+        """Read OpenCode 2's resolved API catalog or 1's model IDs with verbose metadata."""
+        text = "\n".join(lines).strip()
+        if text.startswith("{"):
+            payload = json.loads(text)
+            rows = payload.get("data", [])
+            return [self._model_row(f"{GO_PROVIDER}/{row['id']}", row)
+                    for row in rows if isinstance(row, dict) and row.get("providerID") == GO_PROVIDER and row.get("id")]
+
+        sections = re.split(r"(?m)^(opencode-go/\S+)[ \t]*$", text)
+        decoder = json.JSONDecoder()
+        return [self._model_row(model, decoder.raw_decode(raw.lstrip())[0] if raw.strip().startswith("{") else {})
+                for model, raw in zip(sections[1::2], sections[2::2])]
+
+    @staticmethod
+    def _model_row(model: str, metadata: dict) -> dict:
+        variants = metadata.get("variants") or []
+        efforts = list(variants) if isinstance(variants, dict) else [v["id"] for v in variants if v.get("id")]
+        return {"id": model, "name": metadata.get("name") or model.split("/", 1)[1],
+                "note": "OpenCode Go", "efforts": efforts}
+
+    def picker_model_allowed(self, model: str) -> bool:
+        provider, _, model_id = model.partition("/")
+        return provider == GO_PROVIDER and bool(model_id)
 
     def config_model(self) -> str | None:
         base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-        return read_json(base / "opencode" / "opencode.json").get("model") or None
+        model = read_json(base / "opencode" / "opencode.json").get("model")
+        return model if isinstance(model, str) and self.picker_model_allowed(model) else None
 
     def model_catalog_args(self, path: str) -> tuple[str, ...]:
         # Discovery should use the same account and isolated service as the helpers it launches.
-        return (*self.models_args, "--standalone") if self.standalone(path) else self.models_args
+        return ("api", "--standalone", "GET", "/api/model") if self.standalone(path) else self.models_args
 
     def standalone(self, exe: str) -> bool:
         """opencode 2 runs every `opencode run` in one background service, which connects the user's own MCP servers
@@ -98,13 +121,19 @@ class Opencode(Agent):
         # --print-logs: opencode's JSON error only says "Unexpected server error"; the log line says what failed.
         # (No --dir: it runs in workdir, and OpenCode before 1.4 stops at the flag. No --log-level either: before
         # 2.0 it took only ERROR, from 2.0 only error, and either stops the other at once.)
-        cmd = [exe, "run", *(["--standalone"] if self.standalone(exe) else []), "--format", "json", "--print-logs"]
+        standalone = self.standalone(exe)
+        cmd = [exe, "run", *(["--standalone"] if standalone else []), "--format", "json", "--print-logs"]
         # #282: on Windows the npm package the app's install button runs is opencode 1.x, which didn't find the
         # helper's own opencode.json in the folder it started in, so the helper ran with no decompdecomp server;
         # pointing OPENCODE_CONFIG at the file fixed it. Naming it on every platform also keeps a user's own
         # OPENCODE_CONFIG from loading instead and shadowing the helper's server entry and token. opencode 2.x then
         # loads the file both explicitly and by discovery: its merge leaves one server and one plugin (2.1.4).
-        return cmd + (["-m", model] if model else []), {"OPENCODE_CONFIG": str(config_file.resolve())}
+        name, _, variant = (model or "").partition("#")
+        if model:
+            cmd += ["-m", model if standalone else name]
+        if variant and not standalone:
+            cmd += ["--variant", variant]
+        return cmd, {"OPENCODE_CONFIG": str(config_file.resolve())}
 
     def parse(self, event: dict, state: dict) -> list[tuple[str, str] | None]:
         t = event.get("type")

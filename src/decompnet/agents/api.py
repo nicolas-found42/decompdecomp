@@ -137,8 +137,7 @@ class Api(Agent):
                 for _attempt in range(API_TRIM_RETRIES):
                     fit(messages, budget, keep=start)
                     request = {"model": model, "messages": messages, "tools": schema, "tool_choice": "auto"}
-                    if s.options.get("effort"):
-                        request["reasoning_effort"] = s.options["effort"]
+                    request.update(effort_parameters(httpx.URL(base).host, s.options.get("effort")))
                     r = _complete(client, base, headers, request, s.stop, native)
                     if r.status_code == 200 or not _too_long(r):
                         break
@@ -171,17 +170,19 @@ class Api(Agent):
                     return False
                 if isinstance(reply.get("usage"), dict):
                     manager.account(s, api_usage(reply["usage"]))
-                if msg.get("reasoning_content"):
-                    s.push("think", msg["reasoning_content"][:REASONING_SHOWN])
-                if msg.get("content"):
-                    s.push("text", msg["content"])
+                text, thought = message_text(msg)
+                if thought:
+                    s.push("think", thought[:REASONING_SHOWN])
+                if text:
+                    s.push("text", text)
                 calls = msg.get("tool_calls") or []
                 # its reasoning goes back with the calls it made: DeepSeek's thinking mode refuses the next request
                 # without it ("The reasoning_content in the thinking mode must be passed back to the API": 106 times
                 # in a day, each a 5-10 minute wait); servers that don't send one get none back
                 # (and Anthropic's own blocks, thinking included, go back as they came: api_anthropic.NATIVE)
                 messages.append({k: v for k, v in msg.items()
-                                 if k in ("role", "content", "tool_calls", "reasoning_content", api_anthropic.NATIVE)}
+                                 if k in ("role", "content", "tool_calls", "reasoning_content", "reasoning_details",
+                                          api_anthropic.NATIVE)}
                                 | {"role": "assistant"})
                 if not calls:
                     if native and (why := api_anthropic.stopped(choice)):
@@ -223,6 +224,38 @@ class Api(Agent):
 
 
 API = Api()
+
+
+def effort_parameters(host: str, effort: str | None) -> dict:
+    if not effort:
+        return {}
+    if host == "openrouter.ai":
+        return {"reasoning": {"effort": effort}}
+    if host == "api.z.ai":
+        if effort in {"on", "off"}:
+            return {"thinking": {"type": "enabled" if effort == "on" else "disabled"}}
+        return {"thinking": {"type": "enabled"}, "reasoning_effort": effort}
+    # Ollama's OpenAI-compatible endpoint maps named efforts to on for Boolean-only models.
+    return {"reasoning_effort": {"off": "none", "on": "high"}.get(effort, effort)}
+
+
+def message_text(message: dict) -> tuple[str, str]:
+    """Text for the feed. The original reply, including any thinking chunks, goes back to the API."""
+    content = message.get("content")
+    thoughts = message.get("reasoning_content") or message.get("reasoning") or ""
+    if isinstance(content, str):
+        return content, thoughts if isinstance(thoughts, str) else ""
+    text = []
+    thinking = [thoughts] if isinstance(thoughts, str) else []
+    for chunk in content if isinstance(content, list) else []:
+        if not isinstance(chunk, dict):
+            continue
+        if chunk.get("type") == "text" and isinstance(chunk.get("text"), str):
+            text.append(chunk["text"])
+        if chunk.get("type") == "thinking" and isinstance(chunk.get("thinking"), list):
+            thinking.extend(block["text"] for block in chunk["thinking"]
+                            if isinstance(block, dict) and isinstance(block.get("text"), str))
+    return "".join(text), "".join(thinking)
 
 
 def endpoint_key(entry: dict) -> str:

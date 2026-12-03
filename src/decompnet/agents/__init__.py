@@ -40,14 +40,17 @@ VERSION_CACHE = 5 * 60
 MODELS_CACHE = 10 * 60
 CLI_TIMEOUT = 15
 MODELS_TIMEOUT = 30
-MODELS_LISTED = 200
 VERSION_CHARS = 60  # of the first line `--version` prints
 SAID_CHARS = 400  # what the feed keeps of an error, or of a line that isn't JSON
 STDERR_CHARS = 300  # of an error an agent printed on stderr in its own format
 
 # what each agent said its version is, and the models it listed, with when it was asked: {id: (time, answer)}
 known_versions: dict[str, tuple[float, str | None]] = {}
-_models: dict[str, tuple[float, list[dict]]] = {}
+_models: dict[tuple[str, str, str], tuple[float, list[dict]]] = {}
+
+
+def refresh_model_catalogs() -> None:
+    _models.clear()
 
 
 def _node() -> str | None:
@@ -111,6 +114,7 @@ class Agent:
     docs = ""  # its documentation, linked from the launcher
     aliases: tuple[str, ...] = ()  # ids older versions stored for it ("gemini" for "antigravity")
     family = ""  # who made the models it runs, when that's one maker ("claude"); "": the model in a helper's name says
+    catalog_only = False  # restrict new selections to models reported by this app
     models_args: tuple[str, ...] = ()  # the arguments that make it list the models the user's sign-in offers
     tool_meta: dict = {}  # what it reads on the definition of each of decompdecomp's MCP tools (tools.ALWAYS_LOAD)
     recommended = False  # the launcher lists it first, and starts on it until the user picks another
@@ -127,7 +131,7 @@ class Agent:
         """What the GUI shows about it, before what app/agents.py `detect` finds out (installed, version, models)."""
         return {"id": self.id, "name": self.name, "vendor": self.vendor, "signin": self.signin, "docs": self.docs,
                 "install": self.install_text(), "recommended": self.recommended, "uses_endpoints": self.uses_endpoints,
-                "uses_accounts": self.uses_accounts, "takes_effort": self.takes_effort, "efforts": list(self.efforts)}
+                "uses_accounts": self.uses_accounts, "catalog_only": self.catalog_only, "takes_effort": self.takes_effort, "efforts": list(self.efforts)}
 
     def install_text(self) -> str:
         return (self.windows_install or self.install) if sys.platform == "win32" else self.install
@@ -162,25 +166,39 @@ class Agent:
         return cached[1] if cached else None
 
     def models(self, path: str | None, run: bool = True) -> list[dict]:
-        """Models to offer: [{"id", "name", "note"}]. By default what `<path> <models_args>` lists (what the user's
-        sign-in offers), read by read_models, asked at most every MODELS_CACHE seconds (`run` False: only what was
-        found before). None listed: the launcher offers the agent's default and any model name typed in."""
-        if not self.models_args or not path:
-            return []
-        cached = _models.get(self.id)
-        if cached and (not run or time.time() - cached[0] < MODELS_CACHE):
+        """The catalog reported for this installation. Quick detection never starts a provider."""
+        return self.account_models(path, "", run=run)
+
+    def account_models(self, path: str | None, config_dir: str, *, run: bool = True) -> list[dict]:
+        key = (self.id, path or "", config_dir)
+        cached = _models.get(key)
+        if cached and (not run or time.monotonic() - cached[0] < MODELS_CACHE):
             return cached[1]
-        if not run:
-            return []
+        if not run or not path:
+            return [] if config_dir else self.fallback_models()
         try:
-            res = subprocess.run(cli_argv([path, *self.model_catalog_args(path)]), capture_output=True, text=True, encoding="utf-8",
-                                 errors="replace", stdin=subprocess.DEVNULL, timeout=MODELS_TIMEOUT, creationflags=NO_WINDOW)
-            lines = [line.strip() for line in res.stdout.splitlines()]
-        except (OSError, subprocess.TimeoutExpired):
-            lines = []
-        out = self.read_models(lines)[:MODELS_LISTED]
-        _models[self.id] = (time.time(), out)
-        return out
+            rows = self.discover_account_models(path, config_dir) if config_dir else self.discover_models(path)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return cached[1] if cached else ([] if config_dir else self.fallback_models())
+        _models[key] = (time.monotonic(), rows)
+        return rows
+
+    def picker_model_allowed(self, model: str) -> bool:
+        return True
+
+    def fallback_models(self) -> list[dict]:
+        return []
+
+    def discover_account_models(self, path: str, config_dir: str) -> list[dict]:
+        return []
+
+    def discover_models(self, path: str) -> list[dict]:
+        if not self.models_args:
+            return self.fallback_models()
+        res = subprocess.run(cli_argv([path, *self.model_catalog_args(path)]), capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=MODELS_TIMEOUT,
+                             creationflags=NO_WINDOW, check=True)
+        return self.read_models([line.strip() for line in res.stdout.splitlines()])
 
     def model_catalog_args(self, path: str) -> tuple[str, ...]:
         return self.models_args

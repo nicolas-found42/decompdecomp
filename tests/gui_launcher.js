@@ -88,6 +88,7 @@ const ctx = {
   MAX_PER_SESSION: 20, MAX_AT_ONCE: 8, poll() {}, loadNav() {}, hideLaunch() {}, toast() {},
   beginWork() { return () => {}; }, showJobError() {}, followJob: async () => {},
   api: async (url, options = {}) => {
+    if (url.startsWith("/api/agent-accounts/models")) return { models: [{ id: "work-model", name: "Work model", efforts: ["high"] }] };
     if (url.startsWith("/api/endpoints/models")) return { models: [{ id: "m-one", name: "Model one" }, { id: "m-two", name: "Model two" }] };
     calls.push({ url, body: options.body });
     return { started: ["helper"] };
@@ -257,6 +258,30 @@ function requireOk(test, message) { if (!test) throw new Error(message); }
   vm.runInContext("LZ.kind=null;", ctx);
   ctx.renderLauncher(box);
   requireOk(box.html.includes("Account removed"), "a removed saved account must require an explicit new choice");
+
+  const goAgent = { id: "opencode", name: "opencode", installed: true, catalog_only: true, default_model: "unrelated/old",
+    models: [{ id: "opencode-go/a", name: "A", efforts: ["low", "high"] },
+             { id: "opencode-go/b", name: "B", efforts: ["high", "max"] },
+             { id: "opencode-go/c", name: "C", efforts: [] }] };
+  ctx.S.st.agents.push(goAgent);
+  ctx.S.st.settings.recent_models = {opencode: ["unrelated/old"]};
+  vm.runInContext('Object.assign(LZ, {kind:"opencode", model:"unrelated/old", multiple:false, models:[], effort:"max"});', ctx);
+  ctx.renderLauncher(box);
+  const goModels = box.querySelector('[data-f="model"]');
+  requireOk(!box.html.includes("unrelated/old") && box.html.includes("Default · A") && !goModels.options.includes("__other"),
+    "OpenCode must drop old selections outside the Go catalog and hide custom input");
+  goModels.value = "opencode-go/a"; goModels.onchange();
+  let effort = box.querySelector('[data-f="effort"]');
+  requireOk(effort.options.join(",") === ",low,high" && effort.value === "", "use the selected model's own efforts");
+  effort.value = "high"; effort.onchange();
+  await box.querySelector('[data-act="start"]').onclick();
+  requireOk(calls.at(-1).body.options.model === "opencode-go/a#high", "launch the chosen model and supported effort");
+  vm.runInContext('Object.assign(LZ, {multiple:true, model:"", models:["opencode-go/a","opencode-go/b"]});', ctx);
+  ctx.renderLauncher(box);
+  requireOk(box.querySelector('[data-f="effort"]').options.join(",") === ",high", "only shared levels apply to a multiple launch");
+  vm.runInContext('LZ.models.push("opencode-go/c");', ctx);
+  ctx.renderLauncher(box);
+  requireOk(!box.querySelector('[data-f="effort"]'), "a selection with no shared effort has no effort control");
 
   const accountBox = new Box(); nodes.set("agentAccounts-claude", accountBox);
   ctx.money = (value) => `$${value}`;

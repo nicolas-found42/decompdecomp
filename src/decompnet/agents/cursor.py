@@ -13,9 +13,26 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-from . import SAID_CHARS, Agent, args_brief, error_text, number, read_json, tool_name, usage_item
+from decompnet.hostenv import NO_WINDOW
+
+from . import (
+    MODELS_TIMEOUT,
+    SAID_CHARS,
+    Agent,
+    args_brief,
+    cli_argv,
+    error_text,
+    number,
+    read_json,
+    tool_name,
+    usage_item,
+)
+
+EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+_MODEL_VARIANT = re.compile(r'^(.+?)(?:-(' + '|'.join(EFFORTS) + r'))?((?:-(?:fast|thinking))*)$')
 
 
 def config_home() -> Path:
@@ -45,6 +62,16 @@ class Cursor(Agent):
     signin = 'Run `agent login` in Terminal, then start this agent again.'
     docs = 'https://cursor.com/docs/cli/overview'
     models_args = ('models',)
+    takes_effort = True
+    efforts = EFFORTS
+
+    def discover_models(self, path):
+        # Cursor exits before it flushes the whole catalog to a pipe on macOS.
+        with tempfile.TemporaryFile() as catalog:
+            subprocess.run(cli_argv([path, *self.models_args]), stdout=catalog, stderr=subprocess.DEVNULL,
+                           stdin=subprocess.DEVNULL, timeout=MODELS_TIMEOUT, creationflags=NO_WINDOW, check=True)
+            catalog.seek(0)
+            return self.read_models(catalog.read().decode('utf-8', errors='replace').splitlines())
 
     def config_model(self):
         model = read_json(config_home() / 'cli-config.json').get('model')
@@ -52,13 +79,20 @@ class Cursor(Agent):
 
     def read_models(self, lines):
         out = []
+        levels_by_family = {}
         for line in lines:
-            line = re.sub(r'\x1b\[[0-9;]*m', '', line)
-            match = re.match(r'^([\w][\w.\[\]=,-]*) - (.+)$', line)
+            line = re.sub(r'\x1b\[[0-9;]*m', '', line).strip()
+            match = re.match(r'^(\S+) - (.+)$', line)
             if match:
                 model, label = match.groups()
                 out.append({'id': model, 'name': re.sub(r' \((?:current, )?default\)$', '', label),
                             'note': 'from your Cursor account'})
+                base, effort, suffix = _MODEL_VARIANT.fullmatch(model).groups()
+                if effort:
+                    levels_by_family.setdefault((base, suffix), set()).add(effort)
+        for row in out:
+            base, _, suffix = _MODEL_VARIANT.fullmatch(row['id']).groups()
+            row['efforts'] = [level for level in EFFORTS if level in levels_by_family.get((base, suffix), ())]
         return out
 
     def session_command(self, exe, workdir, mcp_url, token, model):
@@ -94,6 +128,10 @@ class Cursor(Agent):
             path.chmod(0o600)
         cmd = [exe, '-p', '--output-format', 'stream-json', '--workspace', str(workdir),
                '--trust', '--approve-mcps']
+        model, _, effort = (model or '').partition('#')
+        if model and effort in EFFORTS:
+            base, _, suffix = _MODEL_VARIANT.fullmatch(model).groups()
+            model = f'{base}-{effort}{suffix}'
         if model:
             cmd += ['--model', model]
         env = {'HOME': str(home), 'USERPROFILE': str(home), 'APPDATA': str(home / 'AppData/Roaming'),

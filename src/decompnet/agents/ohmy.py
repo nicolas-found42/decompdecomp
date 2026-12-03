@@ -138,15 +138,14 @@ class OhMyPi(Agent):
     windows_install = "irm https://omp.sh/install.ps1 | iex"
     signin = "Run `omp login` once in a terminal and pick a provider."
     docs = "https://github.com/can1357/oh-my-pi"
-    models_args = ("models", "--json")
+    models_args = ("models", "--json", "--no-extensions")
     takes_effort = True  # omp --thinking: with the model's name ("provider/model#high"), or its own ":high"
 
     def read_models(self, lines: list[str]) -> list[dict]:
         """`omp models --json`: {"models": [{"selector", "name", "provider", "kind", ...}]}, one JSON object.
 
-        It lists each provider's models in turn, alphabetically, and the launcher keeps the first MODELS_LISTED:
-        taken as they come, all 200 were one provider's (`charm-hyper`), so nothing else could be picked. One model
-        per provider per round instead, so the list covers every provider the user is signed in to."""
+        Interleave providers to keep their options near one another in the launcher. Each chat model carries
+        its own advertised thinking levels."""
         try:
             found = json.loads("\n".join(lines) or "{}")
         except ValueError:
@@ -160,8 +159,11 @@ class OhMyPi(Agent):
             if not isinstance(selector, str) or not selector:
                 continue
             provider = str(model.get("provider") or "")
-            groups.setdefault(provider, []).append(
-                {"id": selector, "name": str(model.get("name") or selector.split("/", 1)[-1]), "note": provider})
+            levels = model.get("thinking")
+            groups.setdefault(provider, []).append({
+                "id": selector, "name": str(model.get("name") or selector.split("/", 1)[-1]), "note": provider,
+                "efforts": [level for level in levels if level in THINKING] if isinstance(levels, list) else [],
+            })
         return [row for round_ in zip_longest(*groups.values()) for row in round_ if row is not None]
 
     def config_model(self) -> str | None:

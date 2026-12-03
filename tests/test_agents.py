@@ -298,19 +298,19 @@ def test_omp_takes_its_own_thinking_suffix_off_the_model(tmp_path, monkeypatch):
 
 def test_omp_models_come_from_its_json_catalog():
     line = json.dumps({"models": [
-        {"provider": "zai", "kind": "chat", "selector": "zai/glm-5.3", "name": "GLM 5.3"},
+        {"provider": "zai", "kind": "chat", "selector": "zai/glm-5.3", "name": "GLM 5.3",
+         "thinking": ["low", "high", "max"]},
         {"provider": "zai", "kind": "chat", "selector": "zai/glm-5.3-flash", "name": "GLM 5.3 Flash"},
         {"provider": "web", "kind": "search", "selector": "web/duckduckgo", "name": "DuckDuckGo"},
         {"provider": "opencode-go", "kind": "chat", "selector": "opencode-go/deepseek-v4.1-flash",
          "name": "DeepSeek V4.1 Flash"},
         {"provider": "zai", "kind": "chat", "selector": "zai/glm-5.4", "name": "GLM 5.4"}]})
-    # one model per provider per round: `omp models` lists a provider's whole catalog in turn, and the launcher keeps
-    # only the first 200, which were all one provider's (nothing else could be picked)
+    # Interleave provider rows, keeping each model's own thinking levels.
     assert ohmy.OMP.read_models([line]) == [
-        {"id": "zai/glm-5.3", "name": "GLM 5.3", "note": "zai"},
-        {"id": "opencode-go/deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash", "note": "opencode-go"},
-        {"id": "zai/glm-5.3-flash", "name": "GLM 5.3 Flash", "note": "zai"},
-        {"id": "zai/glm-5.4", "name": "GLM 5.4", "note": "zai"}]
+        {"id": "zai/glm-5.3", "name": "GLM 5.3", "note": "zai", "efforts": ["low", "high", "max"]},
+        {"id": "opencode-go/deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash", "note": "opencode-go", "efforts": []},
+        {"id": "zai/glm-5.3-flash", "name": "GLM 5.3 Flash", "note": "zai", "efforts": []},
+        {"id": "zai/glm-5.4", "name": "GLM 5.4", "note": "zai", "efforts": []}]
     assert ohmy.OMP.read_models(["not json"]) == [] and ohmy.OMP.read_models([]) == []
 
 
@@ -575,8 +575,8 @@ def test_every_opencode_helper_names_its_own_config_so_opencode_finds_it(tmp_pat
 
 
 @pytest.mark.parametrize(("version", "args"), [
-    ("1.4.0", ("models",)),
-    ("opencode v2.1.4", ("models", "--standalone")),
+    ("1.4.0", ("models", "opencode-go", "--verbose")),
+    ("opencode v2.1.4", ("api", "--standalone", "GET", "/api/model")),
 ])
 def test_opencode_lists_models_in_the_same_service_mode_as_helpers(version, args, monkeypatch):
     monkeypatch.setitem(kinds.known_versions, "opencode", (0, version))
@@ -629,7 +629,7 @@ def test_a_helpers_identity_says_its_model_so_records_never_mix():
 
 def test_claude_offers_each_version_as_well_as_the_latest():
     """The launcher offered only "Opus", "Sonnet", "Haiku" (always the newest): the owner wanted e.g. Opus 4.6."""
-    offered = {m["id"]: m["name"] for m in kinds.get("claude").models("claude")}
+    offered = {m["id"]: m["name"] for m in kinds.get("claude").models(None, run=False)}
     assert offered["opus"] == "Opus" and offered["claude-opus-4-6"] == "Opus 4.6"
     assert offered["claude-sonnet-5-5"] == "Sonnet 5.5" and offered["claude-fable-5"] == "Fable 5"
     assert agents.helper_name("claude", "claude-opus-4-6", set()) == "claude-opus-4-6-1"
@@ -784,7 +784,7 @@ def test_a_helper_started_on_the_clis_default_keeps_that_model_when_the_default_
     monkeypatch.setattr(agent, "config_model", lambda: "gemini-3.8-flash")
     # The list its CLI last printed (`agy models` for Antigravity caches display names beside their ids); a start
     # reads it cached and never runs the CLI: `agy models` starts the MCP servers in the user's settings.
-    monkeypatch.setitem(kinds._models, kind, (time.time(), [
+    monkeypatch.setitem(kinds._models, (kind, agents._which(agent.command), ""), (time.monotonic(), [
         {"id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash (High)", "note": "test"},
         {"id": "argon-4-medium", "name": "Argon 4 (Medium)", "note": "test"}]))
     net = _game(tmp_path)
@@ -844,7 +844,7 @@ def test_antigravity_maps_the_display_name_its_settings_hold_to_the_slug_its_mod
     exe.chmod(0o755)
     agent = kinds.get("antigravity")
     monkeypatch.setattr(agent, "config_model", lambda: "Gemini 3.8 Flash (High)")
-    monkeypatch.setitem(kinds._models, "antigravity", (time.time(), rows))
+    monkeypatch.setitem(kinds._models, ("antigravity", str(exe), ""), (time.monotonic(), rows))
     net = _game(tmp_path)
     m = agents.Manager(net, tmp_path, URL)
     (sid,) = m.start("antigravity", "game", 1, {})

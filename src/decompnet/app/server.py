@@ -144,10 +144,16 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
             next((e for e in settings.endpoints() if e["base_url"] == options.get("base_url")), None))
         if saved is None and options.get("endpoint"):
             return None
-        now = options | (session_options(saved, effort=options.get("effort")) if saved is not None else {})
-        if options.get("picked_model"):
-            now["model"] = str(options["picked_model"])
-        return now
+        if saved is None:
+            return options
+        picked = options.get("picked_model")
+        model = str(picked or saved["model"])
+        same_model = model == options.get("model")
+        current = options.copy()
+        if not same_model:
+            current.pop("effort", None)
+        return current | session_options(saved | {"model": model}, effort=current.get("effort"),
+                                         use_saved_effort=False)
     manager.options_now = options_now
     manager.resume()  # helpers that were working when the app last stopped carry on (their records say which)
 

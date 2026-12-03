@@ -293,8 +293,8 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
     // the launcher keeps the last effort picked: Claude Code's xhigh isn't one opencode offers
     efforts: (() => {
       LZ.effort = "xhigh";
-      const claude = { takes_effort: true, efforts: ["low", "medium", "high", "xhigh", "max"] };
-      const opencode = { takes_effort: true, efforts: ["low", "medium", "high", "max"] };
+      const claude = { models: [{ id: "opus", efforts: ["low", "medium", "high", "xhigh", "max"] }] };
+      const opencode = { models: [{ id: "deepseek/v4", efforts: ["low", "medium", "high", "max"] }] };
       return [withEffort(claude, "opus"), withEffort(opencode, "deepseek/v4"), withEffort({ takes_effort: false }, "m")];
     })(),
     systemThemes: ["", "?system-theme=light", "?system-theme=dark", "?system-theme=invalid"].map((search) => {

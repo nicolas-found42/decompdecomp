@@ -507,7 +507,7 @@ def test_selected_models_start_only_the_chosen_models_within_the_helper_limit(tm
     tiny_game(net)
     mcp, manager, security, _ = build(net, tmp_path, PORT, SECRET)
     monkeypatch.setattr(manager, "detected", lambda: [{"id": "claude", "models": [
-        {"id": "sonnet"}, {"id": "opus"}, {"id": "haiku"},
+        {"id": "sonnet", "efforts": ["high"]}, {"id": "opus", "efforts": ["high"]}, {"id": "haiku", "efforts": ["high"]},
     ]}])
     started = []
 
@@ -549,6 +549,37 @@ def test_selected_models_start_only_the_chosen_models_within_the_helper_limit(tm
     ]
     saved = json.loads((tmp_path / "settings.json").read_text())["launcher"]
     assert saved["model"] == "" and saved["models"] == ["sonnet", "haiku"]
+
+
+def test_go_catalog_limits_new_launches_and_validates_every_selected_effort(jobs_app, monkeypatch):
+    from .test_loading import tiny_game
+
+    client, net, manager = jobs_app
+    tiny_game(net, "go-picker")
+    models = [{"id": "opencode-go/a", "efforts": ["high"]}, {"id": "opencode-go/b", "efforts": []}]
+    monkeypatch.setattr(manager, "detected", lambda: [{"id": "opencode", "models": models, "default_model": "another/a"}])
+    started = []
+
+    def start(kind, slug, count, options):
+        started.append(options["model"])
+        return ["helper"]
+
+    monkeypatch.setattr(manager, "start", start)
+
+    def launch(options):
+        return client.post("/api/agents/start", headers={"X-Decomp": "1"},
+                           json={"slug": "go-picker", "kind": "opencode", "options": options})
+
+    assert launch({"model": "another/a"}).status_code == 400
+    assert launch({"model": "opencode-go/retired"}).status_code == 400
+    assert launch({"model": "opencode-go/b#high"}).status_code == 400
+    assert launch({"models": ["opencode-go/a", "opencode-go/b"], "effort": "high"}).status_code == 400
+    assert not started
+    assert launch({}).status_code == 200
+    assert launch({"model": "opencode-go/a#high"}).status_code == 200
+    assert started == ["opencode-go/a", "opencode-go/a#high"]
+    models.clear()
+    assert launch({}).status_code == 400
 
 
 def test_one_start_refuses_more_than_24_helpers_and_allows_exactly_24(tmp_path, monkeypatch):
@@ -610,7 +641,8 @@ def test_api_models_are_discovered_and_started_only_on_their_saved_endpoint(tmp_
             pass
 
         def json(self):
-            return {"data": [{"id": "model-a", "name": "Model A"}, {"id": "model-b"}]}
+            return {"data": [{"id": "model-a", "name": "Model A", "supported_reasoning_efforts": ["low", "high"]},
+                             {"id": "model-b"}]}
 
     def get(url, **kwargs):
         requests.append((url, kwargs["headers"]))
@@ -620,7 +652,8 @@ def test_api_models_are_discovered_and_started_only_on_their_saved_endpoint(tmp_
     client = TestClient(mcp.streamable_http_app(transport_security=security, host="127.0.0.1"),
                         base_url=f"http://127.0.0.1:{PORT}", headers=WINDOW)
     listed = client.get(f"/api/endpoints/models?id={first['id']}")
-    assert listed.json() == {"models": [{"id": "model-a", "name": "Model A"}, {"id": "model-b", "name": "model-b"}]}
+    assert listed.json() == {"models": [{"id": "model-a", "name": "Model A", "efforts": ["low", "high"]},
+                                        {"id": "model-b", "name": "model-b", "efforts": []}]}
     assert requests == [("http://one.test/v1/models", {"Authorization": "Bearer secret-one"})]
     assert "secret-one" not in listed.text
 
@@ -638,6 +671,11 @@ def test_api_models_are_discovered_and_started_only_on_their_saved_endpoint(tmp_
         "kind": "api", "slug": "game", "options": {"models": [{"endpoint": first["id"], "model": "x", "extra": []}]},
     })
     assert malformed.status_code == 400 and started == []
+    incompatible_effort = client.post("/api/agents/start", headers={"X-Decomp": "1"}, json=common | {
+        "options": common["options"] | {"effort": "high"},
+    })
+    assert incompatible_effort.status_code == 400 and started == []
+    assert "model-b does not offer effort high" in incompatible_effort.json()["error"]
     client.post("/api/settings", headers={"X-Decomp": "1"}, json={
         "endpoint": {"id": first["id"], "max_sessions": 4},
     })
@@ -666,8 +704,8 @@ def test_api_models_are_discovered_and_started_only_on_their_saved_endpoint(tmp_
     assert "secret-one" not in json.dumps(saved) and "secret-two" not in json.dumps(saved)
 
 
-def test_an_endpoint_lists_at_most_100_models(tmp_path, monkeypatch):
-    """An OpenAI-compatible server may list hundreds of models; the launcher's picker shows this many at most."""
+def test_an_endpoint_lists_its_full_catalog(tmp_path, monkeypatch):
+    """An OpenAI-compatible server can return more than the old 100-model picker cap."""
     from decompnet.app import support
     from decompnet.app.routes import setup
 
@@ -686,14 +724,14 @@ def test_an_endpoint_lists_at_most_100_models(tmp_path, monkeypatch):
             pass
 
         def json(self):
-            return {"data": [{"id": f"model-{i}"} for i in range(setup.MAX_ENDPOINT_MODELS + 1)]}
+            return {"data": [{"id": f"model-{i}"} for i in range(240)]}
 
     monkeypatch.setattr(setup.httpx, "get", lambda url, **kwargs: Response())
     client = TestClient(mcp.streamable_http_app(transport_security=security, host="127.0.0.1"),
                         base_url=f"http://127.0.0.1:{PORT}", headers=WINDOW)
     models = client.get(f"/api/endpoints/models?id={entry['id']}").json()["models"]
-    assert len(models) == setup.MAX_ENDPOINT_MODELS
-    assert models[0]["id"] == "model-0" and models[-1]["id"] == f"model-{setup.MAX_ENDPOINT_MODELS - 1}"
+    assert len(models) == 240
+    assert models[0]["id"] == "model-0" and models[-1]["id"] == "model-239"
 
 
 def test_anthropic_endpoint_lists_its_models_with_its_own_headers(tmp_path, monkeypatch):
@@ -729,7 +767,7 @@ def test_anthropic_endpoint_lists_its_models_with_its_own_headers(tmp_path, monk
     client = TestClient(mcp.streamable_http_app(transport_security=security, host="127.0.0.1"),
                         base_url=f"http://127.0.0.1:{PORT}", headers=WINDOW)
     models = client.get(f"/api/endpoints/models?id={entry['id']}").json()["models"]
-    assert models == [{"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5"}]
+    assert models == [{"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "efforts": []}]
     assert asked["url"] == "https://api.anthropic.com/v1/models?limit=1000"
     assert asked["headers"]["x-api-key"] == "sk-test" and asked["headers"]["anthropic-version"]
     assert "Authorization" not in asked["headers"]

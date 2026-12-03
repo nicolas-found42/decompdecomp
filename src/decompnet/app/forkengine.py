@@ -56,6 +56,8 @@ from ..network import (
     model_of,
     move_on_brief,
     set_aside,
+    state_text,
+    tried_brief,
 )
 from ..rom import RomError
 from ..scoring import percent_text
@@ -207,6 +209,7 @@ class _TreeLock:
 
 
 BATCH_UNITS = 16  # units one run of a project's build takes at most
+LOST_SHOWN = 10  # matched functions a build tools change that was taken back names in the project's feed
 
 
 class _UnitBuilds:
@@ -952,13 +955,53 @@ class ForkEngine:
             return None
         return consoles.get(cfg.get("platform")).analyse_unanalysed(self.net, slug, log=log)
 
-    def reanalyse(self, slug: str, step, paths=("config",), fix=False, log=print) -> str | None:
+    def _matched_now(self, proj) -> dict[tuple[str, str, int], str]:
+        """The project's matched functions, by (unit, symbol, nth) as sync keys them: their names."""
+        return {(r["unit"], self._meta(r).get("symbol"), self._meta(r).get("nth", 0)): r["name"]
+                for r in self.net.store.all("SELECT * FROM functions WHERE project_id=? AND status='matched'",
+                                            proj["id"])}
+
+    def _lost_matches(self, fp: ForkProject, matched: dict[tuple[str, str, int], str], broken_before: set[str],
+                      log=print):
+        """Build the whole project and measure it: the matched functions that don't match now (a unit that no
+        longer builds, a function its report no longer has or scores below 100%), by name, with the report and the
+        units that didn't build, for sync to take as they are. A function in a unit that didn't build before the
+        change either (`broken_before`: a source an agent left mid-edit) isn't counted: that isn't the change's
+        doing, and sync reopens it as it does without one. A report objdiff can't make raises (ObjdiffError,
+        ForkError): what the change did can't be told then."""
+        failed: list[str] = []
+        fp.build_all(log=log, failed=failed)
+        rep = fp.report()
+        broken = fp.failed_units(failed)
+        data = {u.name: _data_symbols(u.target) for u in fp.units()}
+        scores: dict[tuple[str, str, int], float] = {}
+        nth: dict[tuple[str, str], int] = defaultdict(int)
+        for u in rep.get("units", []):
+            for f in u.get("functions", []):
+                if f["name"] in data.get(u["name"], ()):
+                    continue
+                k = nth[(u["name"], f["name"])]
+                nth[(u["name"], f["name"])] += 1
+                scores[(u["name"], f["name"], k)] = float(f.get("fuzzy_match_percent") or 0)
+        lost = sorted(name for key, name in matched.items()
+                      if key[0] not in broken_before and (key[0] in broken or scores.get(key, 0) < 100))
+        return lost, rep, broken
+
+    def reanalyse(self, slug: str, step, paths=("config",), fix=False, log=print, matches=False,
+                  again: list[str] | None = None) -> str | None:
         """A console's improved analysis of its games, applied to a project made before it (Console.on_start): `step`
         changes the project's `paths` (its config, its build tools; its source files keep their ranges, so the work in
         them stays) and may add files (source files for code it found), and says what it found, as a sentence, or None
         when there's nothing to change. The project is set up again and, where the
         console checks its rebuild, the game rebuilt: a rebuild identical before and not after takes the change back,
         and so does one that differs otherwise than before, unless `fix` (a fix to its build, which may mend part).
+        `matches` (a change to its build tools): every function that matched before is measured again, and one that
+        no longer matches takes the change back too. The rebuild check never looks at matches, and the sync after it
+        would reopen them, so agents would start rewriting C that was right. A unit that didn't build before the
+        change either doesn't count against it (_lost_matches).
+        `again`: a change taken back for a reason that isn't its own is said there (the project didn't build without
+        it either, or objdiff couldn't measure it with it), so the caller can try it again later rather than count it
+        as tried; it stays empty when the change was kept or the change itself was the reason.
         The project's feed says what happened. Returns the sentence (None: nothing changed)."""
         proj, fp, cfg = self.get(slug)
         console = consoles.get(cfg.get("platform"))
@@ -975,8 +1018,16 @@ class ForkEngine:
             for rel in untracked() - there:
                 (fp.root / rel).unlink(missing_ok=True)
 
+        measured, broken = None, set()  # (the report the matches were measured by: sync takes it)
+        later = " for now" if again is not None else ""
         with self._tree(proj).exclusive(), self._build_locks[proj["id"]]:
             before = (fp.manifest or {}).get("rebuild") or {}
+            matched = self._matched_now(proj) if matches else {}
+            broken_before: set[str] = set()
+            if matched:  # (what doesn't build before the change isn't its doing: a source an agent left mid-edit)
+                failed: list[str] = []
+                fp.build_all(log=log, failed=failed)
+                broken_before = fp.failed_units(failed)
             there = untracked()
             try:
                 said = step(fp)
@@ -991,12 +1042,36 @@ class ForkEngine:
                 # the config says more about the same bytes: a rebuild that differs where it didn't is its doing
                 kept = all(setup) and (not checks or after.get("identical") or not before.get("identical") and (
                     fix or after.get("detail") == before.get("detail")))
+                lost, unmeasured = [], None
+                if kept and matched:
+                    try:
+                        lost, measured, broken = self._lost_matches(fp, matched, broken_before, log=log)
+                    except (ObjdiffError, ForkError) as e:
+                        unmeasured = str(e)
+                    kept = not lost and unmeasured is None
                 if not kept:
                     undo()
-                    for cmd in fp.setup_commands(version):
-                        fp.run(cmd, log=log)
-                    said = (f"a new analysis of the game ({said}) was taken back: the game "
-                            f"{'no longer rebuilt byte for byte' if all(setup) else 'no longer built'} with it")
+                    restored = [fp.run(cmd, log=log)[0] for cmd in fp.setup_commands(version)]
+                    if lost or unmeasured is not None:  # (the objects go back to what the old ones made)
+                        fp.build_all(log=log)
+                    if unmeasured is not None:
+                        said = (f"a new analysis of the game ({said}) was taken back{later}: objdiff couldn't "
+                                f"measure the project with it, so its matches couldn't be checked ({unmeasured})")
+                        if again is not None:
+                            again.append("objdiff couldn't measure the project")
+                    elif lost:
+                        shown = ", ".join(lost[:LOST_SHOWN]) + (f" and {len(lost) - LOST_SHOWN} more"
+                                                               if len(lost) > LOST_SHOWN else "")
+                        said = (f"a new analysis of the game ({said}) was taken back: {len(lost)} matched "
+                                f"function{'s' * (len(lost) != 1)} no longer matched with it ({shown})")
+                    elif not all(setup) and not all(restored):  # (a source that doesn't compile stops the build)
+                        said = (f"a new analysis of the game ({said}) was taken back{later}: the game doesn't build "
+                                "with it, and doesn't without it either, so that isn't its doing")
+                        if again is not None:
+                            again.append("the project doesn't build")
+                    else:
+                        said = (f"a new analysis of the game ({said}) was taken back: the game "
+                                f"{'no longer rebuilt byte for byte' if all(setup) else 'no longer built'} with it")
                 else:
                     if checks:  # what the project shows (check_rom)
                         manifest = json.loads((fp.root / ".decomp.wtf.json").read_text(encoding="utf-8"))
@@ -1005,7 +1080,7 @@ class ForkEngine:
                     if added := paths + sorted(untracked() - there):  # (none: `git commit --` takes what's staged)
                         self._commit_paths(proj, fp, added, f"Analyse the game again: {said}\n\nBy decompdecomp.")
         if kept:
-            self.sync(slug, log=log)
+            self.sync(slug, log=log, rep=measured, broken=broken)
         with self.net.store.tx() as db:
             self.net._event(db, proj["id"], None, "analysis", said)
         log(said)
@@ -1692,10 +1767,12 @@ class ForkEngine:
 
     def _split_source(self, agent: Agent | None, slug: str, console, path: str, at: str, new_name: str) -> str:
         """split_file for a console that divides source files in its config (Console.split_source: DS's delinks.txt):
-        the function `at` and those after it in the file go to a new one, with their C and the file's compiler. Kept
-        only if the game still builds as it did (byte for byte, where the console checks) and every match holds. On a
-        DS game agents found a function built by another CodeWarrior version than its file's other functions: in a
-        file of its own, it can have its own (try_compiler)."""
+        the function `at` and those after it in the file go to a new one, with their C and the file's compiler and
+        flags (PC's /Oy-, as the functions moved keep a frame or not, or as a matched one among them needs). Kept
+        only if the game still builds as it did (byte for byte, where the console checks) and
+        every match holds; otherwise every config file the console changed (its `saved`) is put back. On a DS game
+        agents found a function built by another CodeWarrior version than its file's other functions: in a file of its
+        own, it can have its own (try_compiler)."""
         proj, fp, cfg = self.get(slug)
         version = (fp.manifest or {}).get("version") or cfg.get("version")
         rel = path.strip().lstrip("./")
@@ -1737,7 +1814,7 @@ class ForkEngine:
             before = (fp.manifest or {}).get("rebuild") or {}
             saved = {old_path: text}
             try:
-                saved.update(console.split_source(fp, version, rel, sym, new))
+                saved.update(console.split_source(fp, version, rel, sym, new, keep=protected))
                 new_path.write_text(new_text, encoding="utf-8")
                 old_path.write_text(rest, encoding="utf-8")
                 for cmd in fp.setup_commands(version):
@@ -1772,9 +1849,15 @@ class ForkEngine:
         self.sync(slug, log=lambda *_: None)
         with self.net.store.tx() as db:
             self.net._event(db, proj["id"], agent.id if agent else None, "split", f"{rel} → {new}")
+        flags = {s: console.file_flags(fp, s) for s in (rel, new)}
+        differ = ""
+        if flags[rel] is not None and flags[rel] != flags[new]:  # (PC: /Oy- as the functions moved keep a frame)
+            theirs, its = " ".join(flags[new] or []) or "no flags of its own", " ".join(flags[rel]) or "none"
+            differ = (f" It builds with {theirs} where {rel} has {its}: the functions moved keep an ebp frame or not "
+                      "(search_flags tries others).")
         return (f"✅ {rel} is divided: {new} now holds {fn['name']} and what follows it ({moved} function "
                 "definitions moved with them), with the file's compiler (try_compiler switches the new file's); the "
-                "game still builds as it did and every match still matches.")
+                "game still builds as it did and every match still matches." + differ)
 
     SOURCE_SUFFIXES = (".c", ".h", ".cpp", ".hpp", ".cp", ".cc", ".inc")
 
@@ -1972,7 +2055,8 @@ class ForkEngine:
                     cands[f"{uname}\0{sym}"] = ops
         out = []
         rows = {(r["unit"], self._meta(r).get("symbol")): r for r in self.net.store.all(
-            "SELECT id, name, unit, status, best_score, meta, n_insns FROM functions WHERE project_id=?", proj["id"])}
+            "SELECT id, name, unit, status, best_score, attempts, meta, n_insns FROM functions WHERE project_id=?",
+            proj["id"])}
         for key, sim in similarity.rank(target, cands, top=top * 2):
             uname, sym = key.split("\0", 1)
             if (uname, sym) in rows:
@@ -1991,8 +2075,8 @@ class ForkEngine:
             return f"No look-alikes found for {fn['name']} {note}."
         lines = [f"Functions that look like {fn['name']} {note}:"]
         for r, sim in hits:
-            state = "matched" if r["status"] == "matched" else f"best {r['best_score']}" if r["best_score"] is not None else "not started"
-            lines.append(f"- {r['name']}  {sim * 100:.0f}% similar  {state}  ({r['unit']}, {r['n_insns']} insns)")
+            lines.append(f"- {r['name']}  {sim * 100:.0f}% similar  {state_text(r)}  "
+                         f"({r['unit']}, {r['n_insns']} insns)")
         best = next((r for r, _ in hits if r["status"] == "matched"), None)
         if best is not None:
             src = self._current_source(fp, best)
@@ -2593,6 +2677,7 @@ class ForkEngine:
         lines = [f"## {header}: {fn['name']}  ({proj['name']})", f"unit {unit.name}, {fn['size']} bytes"]
         if fn["status"] != "matched":
             lines.append(move_on_brief(fn))
+            lines += tried_brief(fn)
         if meta.get("demangled"):
             lines.append(f"C++ name: {meta['demangled']}")
         if unit.scratch:
@@ -3276,7 +3361,8 @@ class ForkEngine:
                     self.net._record(fn, agent, None, code, 0)
                 why = "" if builds else ("\n(The file didn't build before your change either, so the error may be in "
                                          "other code of the file: fix that with edit_file.)")
-                return {"text": f"❌ BUILD ERROR (your change was undone){why}\n{log[-3000:]}", "score": None,
+                stall = self.net.stall_note(fn["id"], agent.id) if quiet is None else ""  # (#286, counted too)
+                return {"text": f"❌ BUILD ERROR (your change was undone){why}\n{log[-3000:]}{stall}", "score": None,
                         "matched": False}
             try:
                 d = fp.diff(unit, symbol)
@@ -3314,14 +3400,16 @@ class ForkEngine:
                             f"functions), they match again once {fn['name']} matches exactly: work from the diff "
                             "below. Otherwise check you replaced the right definition (overloads?) and didn't change "
                             f"shared code.\n{d.render()}")
-                return {"text": remembered(text, own), "score": None, "held_score": own, "matched": False,
+                stall = self.net.stall_note(fn["id"], agent.id) if quiet is None else ""
+                return {"text": remembered(text, own) + stall, "score": None, "held_score": own, "matched": False,
                         "broken": broken}
             if linked and d.matched and not (ok := self._verify(proj, fp))[0]:
                 undo()
                 if quiet is None:
                     self.net._record(fn, agent, None, code, 0, compiled=True)
+                stall = self.net.stall_note(fn["id"], agent.id) if quiet is None else ""
                 return {"text": f"❌ REJECTED and undone: {unit.source} is linked into the game, and with your change "
-                                f"the game no longer builds byte for byte:\n{_tail(ok[1])}", "score": None,
+                                f"the game no longer builds byte for byte:\n{_tail(ok[1])}{stall}", "score": None,
                         "matched": False}
             pct = d.match_percent if d.match_percent is not None else 0.0
             score = max(1, len(d.literals)) if d.literals else scaled(pct, fn["n_insns"])
@@ -3471,11 +3559,14 @@ class ForkEngine:
         return (f"No compiler matches {fn['name']}; {unit.source} stays with {own}.\n" + "\n".join(tried)
                 + (f"\nNot tried yet (time ran out): {', '.join(left)}. Try them by name." if left else ""))
 
-    def search_flags(self, agent: Agent, slug: str, function: str, compiler: str = "", source: str = "") -> str:
-        """search_flags where each source file has flags of its own (Console.file_flags: PC's /Oy-): the function's C
-        built with each variant of its file's flags (Console.flag_variants), judged as an attempt that isn't kept. A
-        variant it matches with stays the file's, committed, when the file's other matched functions still match (the
-        attempt's own rule); otherwise the file keeps its flags and nothing is recorded."""
+    def search_flags(self, agent: Agent, slug: str, function: str, compiler: str = "", source: str = "",
+                     flags: str = "") -> str:
+        """search_flags where each source file has flags of its own (Console.file_flags: PC's and Xbox's, every
+        Visual C++ flag that changes code, consoles/pc/clflags.py): the function's C built with each variant of its
+        file's flags (Console.flag_variants: the agent's `flags`, else the console's sweep), judged as an attempt that
+        isn't kept, until TRY_ALL_SECONDS pass. A variant it matches with stays the file's, committed, when the file's
+        other matched functions still match (the attempt's own rule); otherwise the file keeps its flags and nothing
+        is recorded."""
         proj, fp, cfg = self.get(slug)
         console = consoles.get(cfg.get("platform"))
         fn = self._fn(slug, function)
@@ -3489,35 +3580,42 @@ class ForkEngine:
             raise NetworkError("in a room, the host's project decides each file's flags: search_flags works there")
         if fn["status"] == "matched":
             raise NetworkError(f"{fn['name']} already matches with {unit.source}'s flags")
+        variants = console.flag_variants(own, fp, unit.source, flags)  # (named ones checked before anything builds)
+        if flags.strip() and len(variants) == 1:
+            raise NetworkError(f"{unit.source} is built with {flags.strip()} already")
         source = source.strip() or self.net._source_of(fn) or ""
         if not source:
             raise NetworkError(f"{fn['name']} has no attempt yet: pass the C as source")
         shown = lambda flags: " ".join(flags) or "(the project's flags only)"  # noqa: E731
         linked = unit.complete and fp.linkable()
-        results, kept, changed = [], None, False
+        results, kept, changed, done = [], None, False, 0
+        until = time.monotonic() + TRY_ALL_SECONDS
         held = self._hold_for_try(slug, function, agent)
         try:
             with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), self._unit_lock(proj, unit.name):
                 try:
                     self._baseline(proj, fp, unit, (fp.root / unit.source).read_text(errors="replace", encoding="utf-8"))
-                    for flags in console.flag_variants(own):
-                        if flags != own:
+                    for variant in variants:
+                        if done and time.monotonic() > until:
+                            break
+                        done += 1
+                        if variant != own:
                             with self._build_locks[proj["id"]]:  # (a build reads the flags)
-                                rel = console.set_file_flags(fp, unit.source, flags)
+                                rel = console.set_file_flags(fp, unit.source, variant)
                             changed = True
                         res = self._attempt(agent, slug, function, source, keep=False, quiet=0)
-                        if res["matched"] and flags == own:
+                        if res["matched"] and variant == own:
                             return f"{res['text']}\nThat's with {unit.source}'s own flags: nothing to change."
                         if res["matched"]:
-                            kept = flags
+                            kept = variant
                             self.net.bump_generation(proj["id"])  # (earlier compiles of the file aren't repeats)
-                            self._commit(proj, fp, rel, f"Build {unit.source} with {shown(flags)}\n\n{fn['name']} "
+                            self._commit(proj, fp, rel, f"Build {unit.source} with {shown(variant)}\n\n{fn['name']} "
                                                         f"matches with them (found by {agent.name} with decompdecomp).")
-                            return f"{shown(flags)}: {res['text']}\n{unit.source} is built with them from now on."
+                            return f"{shown(variant)}: {res['text']}\n{unit.source} is built with them from now on."
                         why = "breaks the file's matched functions" if res.get("broken") else \
                             "doesn't build" if res["score"] is None else f"score {res['score']}"
                         results.append((res["score"] if res["score"] is not None and not res.get("broken") else None,
-                                        flags, why))
+                                        variant, why))
                 finally:
                     if changed and kept is None:
                         with self._build_locks[proj["id"]]:
@@ -3528,13 +3626,18 @@ class ForkEngine:
                 with self.net.store.tx() as db:
                     db.execute("DELETE FROM claims WHERE function_id=? AND agent_id=?", (held, agent.id))
         results.sort(key=lambda r: (r[0] is None, r[0] or 0))
-        lines = [f"- {why:>8}  {shown(flags)}" + ("   <- the file's flags" if flags == own else "")
-                 for _, flags, why in results]
+        lines = [f"- {why:>8}  {shown(variant)}" + ("   <- the file's flags" if variant == own else "")
+                 for _, variant, why in results]
         best = results[0] if results else None
         verdict = ("The flags aren't the problem: the file's are as good as any." if best and best[1] == own else
                    "Other flags come closer, but none matches: look at the C again first.")
+        # what wasn't tried, as what each adds to the file's flags: the agent names them (flags="...")
+        left = [" ".join(f for f in v if f not in own) or f"without {' '.join(f for f in own if f not in v)}"
+                for v in variants[done:]]
         return (f"{len(results)} flag variants for {fn['name']} in {unit.source} (lower is better), none matches:\n"
-                + "\n".join(lines) + "\n" + verdict)
+                + "\n".join(lines) + "\n" + verdict
+                + (f"\nNot tried yet (time ran out): {', '.join(left)}. Name the ones worth trying: "
+                   f"search_flags(function, flags=\"...\")." if left else ""))
 
     # ------------------------------------------------------------------ autopilot
 

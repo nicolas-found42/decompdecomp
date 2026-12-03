@@ -45,7 +45,7 @@ function renderAgentsPage() {
       <div class="row"><button class="primary small-btn" data-save type="button">${e.id ? "Save" : "Add"}</button>
         ${e.has_key ? `<button class="ghost small-btn" data-forget type="button">Forget the key</button>` : ""}
         ${e.id ? `<button class="ghost small-btn danger" data-remove type="button">Remove</button>` : eps.length ? `<button class="ghost small-btn" data-cancel type="button">Cancel</button>` : ""}</div></div>`;
-  $("apiBox").innerHTML = `<p class="muted small">The built-in helper can use an AI service or a model running on your computer. Add its connection details here, then choose it when you start helpers. The key signs the helper in to that service.</p>
+  $("apiBox").innerHTML = `<p class="muted small">The built-in helper can use Anthropic’s API or any OpenAI-compatible service, including models running on your computer. Add its connection details here, then choose it when you start helpers. Each key stays on this computer and is sent only to its own endpoint.</p>
     ${eps.map(card).join("")}
     <div id="epNew" ${eps.length && !S.addingEndpoint ? "hidden" : ""}>${card({ provider: "custom" })}</div>
     ${eps.length && !S.addingEndpoint ? `<div class="row"><button class="ghost small-btn" id="epAdd" type="button">Add an endpoint</button></div>` : ""}

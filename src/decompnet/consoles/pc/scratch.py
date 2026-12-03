@@ -219,6 +219,11 @@ EXPORTS, IMPORTS, EXCEPTIONS, BASE_RELOCATIONS = 0, 1, 3, 5  # the data director
 SECTION_HEADER_BYTES, SECTION_FLAGS_AT = 40, 36
 CODE_AND_EXECUTABLE = 0x20000020  # IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE
 PE_PROBE_BYTES, PE_HEADERS_BYTES = 0x1000, 0x200  # is_pe reads this much of a file, or the PE header and this much more
+# an Xbox game's view (consoles/xbox/scratch.py pe_view) holds its XBE whole, and says in the DOS header where: "XBEH",
+# then its place and size in the view. In the XBE: the base address at 0x104, the section count and the section
+# headers' address at 0x11C, and 56-byte section headers (flags, address, VirtualSize...)
+XBE_MARK, XBE_MAGIC = 0x28, b"XBEH"
+XBE_BASE_AT, XBE_SECTIONS_AT, XBE_SECTION_BYTES = 0x104, 0x11C, 56
 # the import directory: 20-byte descriptors, each with a table of entries (a name's address, or an ordinal): 4 bytes
 # each in a 32-bit program, the ordinal flag their top bit; 8 bytes in a 64-bit one
 IMPORT_DESCRIPTOR_BYTES = 20
@@ -297,10 +302,36 @@ def read_pe(data: bytes) -> PE:
         flags = struct.unpack_from("<I", data, header + SECTION_FLAGS_AT)[0]
         sections.append(Section(name.rstrip(b"\0").decode("latin-1"), base + va, vsize, offset,
                                 min(size, max(0, len(data) - offset)), bool(flags & CODE_AND_EXECUTABLE)))
+    xbe = _xbe_vsizes(data, count)  # (an Xbox game's view: each section as the XBE maps it, for loaded_size)
+    for s in sections:
+        if 0 < xbe.get(s.va, 0) < s.vsize:
+            s.vsize = xbe[s.va]
     pe = PE(data, base, image_size, base + entry_rva, timestamp, sections, x64=magic == PE32_PLUS_MAGIC,
             directories=opt + DIRECTORIES_AT[magic])
     pe.imports = _imports(pe)
     return pe
+
+
+def _xbe_vsizes(data: bytes, most: int) -> dict[int, int]:
+    """An Xbox game's view: the XBE's own VirtualSize of each of its sections, by address (empty for a Windows
+    program). The view writes each section's VirtualSize as at least its bytes in the file, and can't say less: its
+    bytes' SHA-1 is the game's identity. So the XBE inside it, kept whole, says how much of each the loader maps."""
+    if data[XBE_MARK:XBE_MARK + 4] != XBE_MAGIC or len(data) < XBE_MARK + 12:
+        return {}
+    at, size = struct.unpack_from("<II", data, XBE_MARK + 4)
+    xbe = data[at:at + size]
+    if len(xbe) < XBE_SECTIONS_AT + 8 or xbe[:4] != XBE_MAGIC:
+        return {}
+    base = struct.unpack_from("<I", xbe, XBE_BASE_AT)[0]
+    count, table = struct.unpack_from("<II", xbe, XBE_SECTIONS_AT)
+    out = {}
+    for number in range(min(count, most)):  # (no more than the view's own sections)
+        header = table - base + XBE_SECTION_BYTES * number
+        if header < 0 or header + 12 > len(xbe):
+            break
+        va, vsize = struct.unpack_from("<II", xbe, header + 4)
+        out[va] = vsize
+    return out
 
 
 def _imports(pe: PE) -> dict[int, str]:
@@ -475,15 +506,19 @@ class Build:
         elif self.own is None and (near := self.stand_in):
             bits = "64-bit " if self.x64 else ""
             year, theirs = VISUAL_STUDIO[self.version], f"{Build(self.machine, *near).compiler}{bits and ', 64-bit'}"
+            # (#278: the user's own copy of its version builds such a game, with the nearest build of it they have
+            # (own_copy), and only with the copy's compiler for the game's width: kits/visualcpp.py reads each)
+            own = (f"; or set up your own Visual C++ {year} copy with its {'64' if self.x64 else '32'}-bit compiler in "
+                   "Setup (the Visual C++ kit)")
             if self.newer_than_pack:
                 newest = "64-bit compiler decompdecomp has" if self.x64 else "decompdecomp has"
                 out.append(f"it was built with {self.compiler}, newer than any {newest}: it builds with {theirs}, and "
                            f"what {year}'s compiler generates differently won't match until decompdecomp has it "
-                           "(ROADMAP.md, Newer Windows games)")
+                           f"(ROADMAP.md, Newer Windows games){own}")
             elif _version_key(self.version)[0] != _version_key(near[0])[0]:
                 out.append(f"it was built with {self.compiler}, and decompdecomp has no {bits}Visual C++ {year} "
                            f"yet: it builds with {theirs}, the nearest it has, so little of it matches until {year}'s "
-                           "comes (ROADMAP.md, Newer Windows games)")
+                           f"comes (ROADMAP.md, Newer Windows games){own}")
         if self.whole_program:
             out.append(f"{self.whole_program} of its {self.compiled} compiled files were built with whole-program "
                        "optimisation (/GL): their functions can't match")
@@ -1492,15 +1527,16 @@ def analyse(pe: PE, found: list[dict]) -> list[Function]:
     for r in found:
         s = pe.section_at(r["entry"])
         if r.get("thunk") and import_thunk(pe, r["entry"]) is None or s is None or not s.code or \
-                pe.offset(r["entry"]) is None:
-            continue  # (a thunk to one of the program's own functions: part of the code it's in, as Ghidra found it)
+                pe.offset(r["entry"]) is None or r["entry"] >= s.va + s.loaded_size:
+            continue  # (a thunk to one of the program's own functions: part of the code it's in, as Ghidra found it;
+            # and a row past what the loader maps, in the file's padding: no code)
         rows[r["entry"]] = r if not r.get("thunk") else {**r, "end": r["entry"] + THUNK_BYTES}
     # (an incrementally linked program's thunk table, _thunk_table_end: no function, nor are Ghidra's rows in it,
     # the thunks it didn't mark as thunks included)
-    tables = {sec.va: _thunk_table_end(pe, sec.va, sec.va + sec.size) for sec in pe.sections if sec.code}
+    tables = {sec.va: _thunk_table_end(pe, sec.va, sec.va + sec.loaded_size) for sec in pe.sections if sec.code}
     rows = {a: r for a, r in rows.items() if not _in_table(tables, a)}
     for sec in pe.sections:  # code before the first function of a section is looked for as gaps after one are
-        first = min((s for s in rows if sec.va <= s < sec.va + sec.size), default=None)
+        first = min((s for s in rows if sec.va <= s < sec.va + sec.loaded_size), default=None)
         begin = tables.get(sec.va, sec.va)  # (from after its thunk table)
         if sec.code and first is not None and (rest := pe.read(begin, first - begin).lstrip(b"\x90\xcc\x00")):
             if rest.strip(b"\x90\xcc\x00"):
@@ -1512,7 +1548,7 @@ def analyse(pe: PE, found: list[dict]) -> list[Function]:
     while i < len(starts):
         start = starts[i]
         sec = pe.section_at(start)
-        limit = min(starts[i + 1] if i + 1 < len(starts) else sec.va + sec.size, sec.va + sec.size)
+        limit = min(starts[i + 1] if i + 1 < len(starts) else sec.va + sec.loaded_size, sec.va + sec.loaded_size)
         code_end = _code_end(md, pe, start, max(start + 1, min(rows[start].get("end", limit), limit)), limit)
         code_end, end, entries = _tables(md, pe, start, code_end, limit)
         if traps and end == code_end < limit and pe.read(end, 1) == b"\xcc" and \
@@ -1528,8 +1564,9 @@ def analyse(pe: PE, found: list[dict]) -> list[Function]:
             starts.insert(i + 1, missed)
             limit = missed
             gap = pe.read(end, limit - end)
-        if gap and gap.strip(b"\x90") == b"":
-            end = limit  # Visual C++ 6's own padding: part of the compiled function's section too
+        if gap and gap.strip(b"\x90") == b"" and i + 1 < len(starts):
+            end = limit  # Visual C++ 6's own padding: part of the compiled function's section too, when a function
+            # follows (the program's last keeps its own end, which the moved DLL's reanalysis test expects)
         extents[start] = (code_end, end, entries)
         i += 1
 
@@ -2331,10 +2368,11 @@ def _source(root: Path, unit: str) -> str:
         else cpp.with_suffix(".c").as_posix()
 
 
-def split_unit(root: Path, version: str, source: str, at: str, new: str) -> dict:
+def split_unit(root: Path, version: str, source: str, at: str, new: str, keep: set[str] = frozenset()) -> dict:
     """Divide `source`'s unit in functions.json at function `at` (its symbol): it and the functions after it go to
-    `new`'s (src/auto/<unit>.cpp), right after it, with the file's compiler (file_compilers.json). Returns each
-    config file changed, with what it held before."""
+    `new`'s (src/auto/<unit>.cpp), right after it, with the file's compiler (file_compilers.json) and its flags
+    (file_flags.json), /Oy- as the functions moved say (split_flags). `keep`: the matched functions (their symbols).
+    Returns each config file changed, with what it held before."""
     path = root / "config" / version / "functions.json"
     text = path.read_text(encoding="utf-8")
     info = json.loads(text)
@@ -2352,6 +2390,10 @@ def split_unit(root: Path, version: str, source: str, at: str, new: str) -> dict
     if at not in names[1:]:
         raise ForkError(f"{at} isn't one of {source}'s functions after its first")
     k = names.index(at)
+    flags = flags_file(root, version)
+    extra = file_flags(root, version)
+    moved = info["units"][unit][k:]
+    wanted = split_flags(root, info, unit, moved, extra.get(source, []), keep) if flags.exists() else []
     units = {}
     for u, fns in info["units"].items():
         units[u] = fns[:k] if u == unit else fns
@@ -2363,7 +2405,39 @@ def split_unit(root: Path, version: str, source: str, at: str, new: str) -> dict
     if source in (own := file_compilers(root, version)):
         saved[compilers] = compilers.read_text(encoding="utf-8")
         _write_compilers(compilers, {**own, new: own[source]})
+    if wanted:  # (none: the new file builds with the project's flags, and needs no line)
+        saved[flags] = flags.read_text(encoding="utf-8")
+        _write_compilers(flags, {**extra, new: wanted})
     return saved
+
+
+def split_flags(root: Path, info: dict, unit: str, moved: list[dict], flags: list[str],
+                keep: set[str] = frozenset()) -> list[str]:
+    """The flags a file split off `unit` builds with: `flags` (its source's), with /Oy- as the functions `moved` say
+    (keeps_frames). A new file without its source's /Oy- built its open functions that keep a frame without it, and
+    none could match; one given /Oy- when its functions keep none (a tail of another original file's functions)
+    can't match them either. Where nothing says, the source's flags: a matched function among `moved` (`keep`: it
+    matches with them), the program not in the project, functions that don't say (all small, or with handlers), a
+    64-bit program (x64 has no /Oy)."""
+    # (files split off before split_flags got no flags at all, and keep none: ROADMAP.md, "Files split off before
+    # split_file kept their flags", until an analysis step repairs them)
+    # shortcut: one file has one set of flags, so a tail holding a matched function keeps the source's though its
+    # open functions keep no frame (another original file's, after the matched one); split_file again before them
+    # gives them their own, and search_flags tries one without /Oy-. Choosing per function needs per-function flags
+    if keep & {fn["name"] for fn in moved}:
+        return list(flags)
+    try:
+        pe = programs(root, info)[unit_module(unit)]
+    except (OSError, KeyError, ValueError):  # (the user's copy not in the project yet)
+        return list(flags)
+    if pe.x64:
+        return list(flags)
+    frames = keeps_frames(pe, [Function(fn["addr"], fn["size"], fn["name"], [], unit) for fn in moved
+                               if not fn.get("generated")])
+    if frames is None:
+        return list(flags)
+    rest = [f for f in flags if f != FRAME_FLAG]
+    return [*rest, FRAME_FLAG] if frames else rest
 
 
 def compilers_file(root: Path, version: str) -> Path:

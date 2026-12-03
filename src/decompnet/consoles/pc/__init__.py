@@ -33,6 +33,8 @@ x64 one (own-<version>-x64), each before the pack's build.
   the code, and Ghidra's drafts made into C++ that compiles in the project (also in briefs, the background drafter and
   redraft). Each file may be built with more flags (file_flags: /Oy- where its functions keep an ebp frame, found by
   the import: scratch.frame_flags), which search_flags tries.
+- clflags.py: every Visual C++ flag that changes code, by version and target: what search_flags tries on a file (its
+  sweep) and what an agent may name to it.
 - project_template/: what that project starts as (tools/configure.py writes its ninja build).
 - guides/x86.md: what agents read about x86 and matching Visual C++'s code.
 
@@ -186,7 +188,9 @@ class WindowsPC(Console):
         are open again, with a note: what set them aside, and older notes, were about a part. A project without the
         user's copy of the program in it yet waits for the next start: every step reads it. Last, a project whose
         build tools aren't the template's (its manifest's "tools", scratch.tools_version) gets them, the same way:
-        one commit and feed line, kept only when the rebuild check stays as it was, and tried once per version."""
+        one commit and feed line, kept only when the rebuild check stays as it was and every matched function still
+        matches, and tried once per version; taken back because the project didn't build without them either, or
+        objdiff couldn't measure it, they're tried again at the next start."""
         from . import scratch
 
         if not net.fork_slug(slug):
@@ -266,8 +270,13 @@ class WindowsPC(Console):
                     kept[level] = net.forks.reanalyse(slug, step, fix=fix, log=log)
                 net.forks.get(slug)[1].update_manifest(analysis=level)  # tried: a step taken back isn't tried again
         if manifest.get("tools") != scratch.tools_version():
-            net.forks.reanalyse(slug, tools, paths=("tools",), log=log)
-            net.forks.get(slug)[1].update_manifest(tools=scratch.tools_version())  # (tried: not again until they change)
+            # (a matched function that no longer matches with the new tools takes them back: forkengine.reanalyse)
+            again: list[str] = []
+            net.forks.reanalyse(slug, tools, paths=("tools",), log=log, matches=True, again=again)
+            # tried, so not again until they change: kept, or taken back for what they did. Taken back because the
+            # project doesn't build without them either, or objdiff couldn't measure it: again at the next start
+            if not again:
+                net.forks.get(slug)[1].update_manifest(tools=scratch.tools_version())
         # (a step taken back joined nothing)
         grew = {**(joined if kept.get(4) else {}), **(rejoined if kept.get(7) else {})}
         if grew:
@@ -337,10 +346,10 @@ class WindowsPC(Console):
     # shortcut: a unit's .c renamed .cpp changes no file here (shows after the next change), name src/ if it matters
     compiler_config = (".decomp.wtf.json", "config/**/*")  # file_compilers.json and functions.json
 
-    def split_source(self, fp, version: str, source: str, at: str, new: str) -> dict:
+    def split_source(self, fp, version: str, source: str, at: str, new: str, keep: set[str] = frozenset()) -> dict:
         from . import scratch
 
-        return scratch.split_unit(fp.root, version, source, at, new)
+        return scratch.split_unit(fp.root, version, source, at, new, keep)
 
     # Each source file can have its own Visual C++ (config/<version>/file_compilers.json, which tools/configure.py
     # reads): a game's Rich header often counts objects of two versions (6.0 and 7.1), as DS games mix CodeWarrior's
@@ -377,18 +386,14 @@ class WindowsPC(Console):
         scratch.set_file_flags(fp.root, version, source, flags)
         return scratch.flags_file(fp.root, version).relative_to(fp.root).as_posix()
 
-    # What search_flags tries on a file: the frame pointer kept or not (/Oy-: about half of a 2010 game's code keeps
-    # it), optimised for size (/O1: some of a game's libraries were), and inlining only what's marked inline (/Ob1)
-    FLAG_TOGGLES = (("/Oy-",), ("/O1",), ("/Ob1",), ("/O1", "/Oy-"))
+    def flag_variants(self, flags: list[str], fp=None, source: str = "", named: str = "") -> list[list[str]]:
+        """Every flag of the file's Visual C++ that changes code, for the program's target (clflags.py): the agent's
+        `named` ones (checked against that list), else one choice changed at a time. Without a project: 6.0's, x86."""
+        from . import clflags, scratch
 
-    def flag_variants(self, flags: list[str]) -> list[list[str]]:
-        out = [list(flags)]
-        for toggle in self.FLAG_TOGGLES:
-            new = [f for f in flags if f not in toggle] if all(f in flags for f in toggle) else \
-                [*flags, *(f for f in toggle if f not in flags)]
-            if new not in out:
-                out.append(new)
-        return out
+        compiler = (self.file_compiler(fp, source) if fp is not None else None) or f"MSVC/{scratch.MSVC_DEFAULT}"
+        target = self.target(fp) if fp is not None else "x86"
+        return clflags.variants(flags, compiler, target, clflags.parse(named, compiler, target) if named.strip() else [])
 
     def file_ranges(self, fp) -> dict[str, list[tuple[int, int]]]:
         from . import scratch

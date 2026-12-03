@@ -142,3 +142,17 @@ def test_the_packages_menu_entry_runs_the_packages_own_decomp():
     entry = subprocess.run(["sed", command.group(1), str(packaging / "decompdecomp.desktop")],
                            capture_output=True, text=True, check=True).stdout
     assert "Exec=/usr/bin/decomp\n" in entry
+
+
+def test_primary_mac_shortcut_uses_checkout_interpreter_and_zsh_environment(monkeypatch, tmp_path):
+    monkeypatch.setattr(launcher.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(launcher.sys, "platform", "darwin")
+    monkeypatch.setattr(edition, "DEV", False)
+    monkeypatch.setattr(edition, "PRIMARY", True)
+    monkeypatch.delenv("DECOMP_PACKAGE", raising=False)
+    launcher.install_launcher()
+    executable = tmp_path / "Applications/decompdecomp.app/Contents/MacOS/decompdecomp"
+    contents = executable.read_text()
+    assert contents.startswith("#!/bin/zsh\n")
+    assert launcher.sys.executable in contents
+    assert "export HOME=" not in contents

@@ -282,7 +282,7 @@ projects. They build the game again on each build.
 
 A checkout normally opens a separate development workspace. To use a regular Git clone as your main installation,
 write its absolute path to `~/.config/decompdecomp/primary-checkout`. Running `uv run decomp` there then opens
-the normal multi-project workspace in `~/Decomp` on port 6464. Other checkouts keep their development defaults.
+the normal multi-project workspace in `~/Decomp` on port 6464. On macOS, `uv run decomp shortcut` adds a Finder launcher for the same checkout. Other checkouts keep their development defaults.
 
 To omit an installed CLI from the launcher and model discovery, list its kind under `hidden_agent_kinds`
 in the app’s `.decomp/settings.json` while the app is closed.

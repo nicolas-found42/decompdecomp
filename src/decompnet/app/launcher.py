@@ -135,7 +135,9 @@ def install_launcher() -> str:
         executable.parent.mkdir(parents=True, exist_ok=True)
         resources.mkdir(parents=True, exist_ok=True)
         # Finder doesn't read the user's shell profile. Preserve this interpreter and discover uv explicitly.
-        executable.write_text("#!/bin/sh\nexport PATH=" + shlex.quote(os.environ.get("PATH", "/usr/bin:/bin"))
+        # A primary source install uses the same provider environment as its normal zsh command.
+        shell = "/bin/zsh" if edition.PRIMARY else "/bin/sh"
+        executable.write_text(f"#!{shell}\nexport PATH=" + shlex.quote(os.environ.get("PATH", "/usr/bin:/bin"))
                               + "\nexec " + shlex.quote(sys.executable)
                               + " -m decompnet.app.cli \"$@\"\n", encoding="utf-8")
         executable.chmod(0o755)

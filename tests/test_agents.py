@@ -1167,7 +1167,7 @@ def test_finding_the_installed_agents_never_holds_up_a_page(tmp_path, monkeypatc
     background from the app's start now; until it's done, the page gets where the agents are, without their models."""
     gate = threading.Event()
 
-    def detect(quick=False):
+    def detect(quick=False, hidden=()):
         if quick:
             return [{"id": "claude", "models": []}]
         gate.wait(5)
@@ -1512,3 +1512,22 @@ def test_an_api_helper_asks_its_model_for_the_effort_it_was_given(tmp_path, monk
         s.stop = Quick()
         m._run(s)
         assert sent[-1].get("reasoning_effort") == effort  # none at all without one: the model's default
+
+
+def test_direct_provider_environment_key_stays_at_its_own_address(monkeypatch):
+    from decompnet.agents.api import endpoint_entry, endpoint_key
+    from decompnet.app.support import session_options
+
+    monkeypatch.setenv("GROQ_API_KEY", "env-fixture")
+    entry = endpoint_entry({"provider": "groq"})
+    assert session_options(entry)["api_key"] == "env-fixture"
+    assert "api_key" not in entry
+    assert endpoint_key(entry | {"base_url": "https://example.org/v1"}) == ""
+    assert endpoint_key(entry | {"api_key": "saved-fixture"}) == "saved-fixture"
+
+
+def test_hidden_agent_is_omitted_before_its_cli_is_probed():
+    from decompnet.app.agents import detect
+
+    visible = {entry["id"] for entry in detect(quick=True, hidden=("omp",))}
+    assert "omp" not in visible and {"api", "opencode"} <= visible

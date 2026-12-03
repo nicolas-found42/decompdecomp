@@ -24,3 +24,19 @@ def test_vm_state_is_read_only_and_setup_requires_the_write_guard(app, monkeypat
     response = client.post('/api/linux-vm', json={}, headers={'X-Decomp': '1'})
     assert response.status_code == 200 and response.json() == {'job': 7}
     assert calls == ['linux-vm', 'setup']
+
+
+def test_installed_ish_runtime_is_shared_by_all_projects(tmp_path, monkeypatch):
+    from decompnet import ish_runner, toolchains
+
+    monkeypatch.delenv("DECOMP_ISH_RUNTIME", raising=False)
+    monkeypatch.setattr(ish_runner.sys, "platform", "darwin")
+    monkeypatch.setattr(toolchains, "data_dir", lambda: tmp_path)
+    assert ish_runner.runtime() is None
+    runtime = tmp_path / "ish-runtime"
+    for name in ("ish", "lib/ld-linux.so.2", "lib/i386-linux-gnu/libc.so.6"):
+        target = runtime / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.touch()
+    (runtime / "ish").chmod(0o700)
+    assert ish_runner.runtime() == runtime

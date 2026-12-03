@@ -183,6 +183,8 @@ def uv() -> str | None:
 
 
 def can_apply() -> tuple[bool, str]:
+    if edition.PRIMARY:
+        return False, f"update the primary checkout with git in {edition.CHECKOUT_ROOT}"
     if (package := os.environ.get("DECOMP_PACKAGE")) and package != "windows":
         kind = {"appimage": "an AppImage", "rpm": "an .rpm", "macos": "a macOS app"}.get(package, "a .deb")
         return False, f"this decompdecomp was installed as {kind}: download the new one from https://github.com/{REPO}/releases"

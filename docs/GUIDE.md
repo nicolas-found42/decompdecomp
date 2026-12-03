@@ -280,6 +280,14 @@ projects. They build the game again on each build.
 
 ## Installation details
 
+A checkout normally opens a separate development workspace. To use a regular Git clone as your main installation,
+write its absolute path to `~/.config/decompdecomp/primary-checkout`. Running `uv run decomp` there then opens
+the normal multi-project workspace in `~/Decomp` on port 6464. Other checkouts keep their development defaults.
+
+To omit an installed CLI from the launcher and model discovery, list its kind under `hidden_agent_kinds`
+in the app’s `.decomp/settings.json` while the app is closed.
+
+
 On Linux, the installer installs [uv](https://docs.astral.sh/uv/), the app, the compilers and the m2c draft
 decompiler. On Windows, the release MSI bundles Python and the app. All compilers are pinned and have
 checksums. To start the app, use your apps menu or type `decomp` in a terminal.

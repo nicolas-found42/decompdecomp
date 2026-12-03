@@ -335,3 +335,11 @@ def test_settings_switch_between_releases_and_a_branch(monkeypatch):
         if t.name == "update":
             t.join(10)
     assert installed == ["release"]
+
+
+def test_primary_checkout_updates_in_place_with_git(monkeypatch):
+    from decompnet.app import edition
+
+    monkeypatch.setattr(edition, "PRIMARY", True)
+    ok, why = updates.can_apply()
+    assert not ok and str(edition.CHECKOUT_ROOT) in why

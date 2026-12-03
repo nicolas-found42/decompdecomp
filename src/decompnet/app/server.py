@@ -43,7 +43,8 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
     `on_stay`: run when an update's restart failed after that, and the process goes on."""
     mcp_url = f"http://127.0.0.1:{port}/mcp"
     build_id = (updates.installed().get("commit") or "")[:12]  # a branch install: the commit it came from
-    manager = agents.Manager(net, home, mcp_url)
+    settings = Settings(home / "settings.json")
+    manager = agents.Manager(net, home, mcp_url, tuple(settings.data.get("hidden_agent_kinds") or ()))
     jobs = Jobs(home / "logs" / "decomp.log")
     net.project_jobs = project_jobs.ProjectJobs(net, jobs)
 
@@ -78,7 +79,6 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
         except Exception:  # shutdown must continue even if the progress store itself is damaged
             jobs.logger.exception("could not flush progress before exit")
     window.WINDOW = window.Window(home, f"http://127.0.0.1:{port}/", secret, window_ended)
-    settings = Settings(home / "settings.json")
     if hostenv.in_old_windows_install() and (settings.data.get("auto_update") or settings.data.get("check_updates", True)):
         # updated here from 1.0.2 on Windows: the way back is 1.0.2, which shares these settings and mustn't update
         # itself into this version again (README: Coming from an older version)

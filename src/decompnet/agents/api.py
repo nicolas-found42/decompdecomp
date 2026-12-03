@@ -13,6 +13,7 @@ trimmed (`fit`).
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import uuid
@@ -24,7 +25,7 @@ from . import Agent, api_anthropic, args_brief, number
 
 API_PRESETS = {
     "deepseek": {"name": "DeepSeek", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat", "key": True},
-    "openrouter": {"name": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "model": "deepseek/deepseek-chat", "key": True},
+    "openrouter": {"name": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "model": "deepseek/deepseek-chat", "key": True, "key_env": "OPENROUTER_API_KEY"},
     "ollama": {"name": "Ollama (local)", "base_url": "http://127.0.0.1:11434/v1", "model": "qwen3-coder", "key": False},
     "lmstudio": {"name": "LM Studio (local)", "base_url": "http://127.0.0.1:1234/v1", "model": "local-model", "key": False},
     "llamacpp": {"name": "llama.cpp (local)", "base_url": "http://127.0.0.1:8080/v1", "model": "local", "key": False},
@@ -32,6 +33,18 @@ API_PRESETS = {
     # Anthropic's own Messages API (api_anthropic.py): its OpenAI-compatible endpoint has no prompt caching and
     # ignores the effort setting. An address typed with /messages works too (it got a 404 as an OpenAI address).
     "anthropic": {"name": "Anthropic", "base_url": "https://api.anthropic.com/v1", "model": "claude-opus-5-5", "key": True},
+    "groq": {"name": "Groq", "base_url": "https://api.groq.com/openai/v1",
+            "model": "openai/gpt-oss-20b", "key": True, "key_env": "GROQ_API_KEY"},
+    "mistral": {"name": "Mistral", "base_url": "https://api.mistral.ai/v1",
+            "model": "ministral-8b-latest", "key": True, "key_env": "MISTRAL_API_KEY"},
+    "ollama-cloud": {"name": "Ollama Cloud", "base_url": "https://ollama.com/v1",
+            "model": "deepseek-v4.1-flash:1017", "key": True, "key_env": "OLLAMA_CLOUD_API_KEY"},
+    "opencode-go": {"name": "OpenCode Go", "base_url": "https://opencode.ai/inference/go/openai/v1",
+            "model": "deepseek-v4.1-flash", "key": True, "key_env": "OPENCODE_API_KEY"},
+    "opencode-console": {"name": "OpenCode Console", "base_url": "https://opencode.ai/inference/openai/v1",
+            "model": "deepseek-v4.1-flash", "key": True, "key_env": "OPENCODE_API_KEY"},
+    "zai": {"name": "Z.ai Coding", "base_url": "https://api.z.ai/api/coding/paas/v4",
+            "model": "glm-5.3-flash", "key": True, "key_env": "ZAI_API_KEY"},
     "custom": {"name": "Custom", "base_url": "", "model": "", "key": True},
 }
 
@@ -210,6 +223,16 @@ class Api(Agent):
 
 
 API = Api()
+
+
+def endpoint_key(entry: dict) -> str:
+    """Use the saved key, or the provider's environment key only at its official API address."""
+    if entry.get("api_key"):
+        return entry["api_key"]
+    preset = API_PRESETS.get(entry.get("provider"), {})
+    if preset.get("key_env") and entry.get("base_url", "").rstrip("/") == preset["base_url"]:
+        return os.environ.get(preset["key_env"], "")
+    return ""
 
 
 def endpoint_entry(e: dict) -> dict:

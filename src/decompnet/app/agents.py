@@ -281,13 +281,15 @@ def _which(cmd: str) -> str | None:
     return None
 
 
-def detect(quick: bool = False) -> list[dict]:
+def detect(quick: bool = False, hidden: tuple[str, ...] = ()) -> list[dict]:
     """Which agents are installed, their versions and models. `quick` (or DECOMP_DETECT_AGENTS=off) runs none of
     them, only looks where they are: running them takes seconds (`agy models` alone about three, and it starts the MCP
     servers in Antigravity's settings), so the app does that in the background (Manager.detected)."""
     quick = quick or os.environ.get(DETECT_ENV) == "off"
     out = []
     for k in agents.AGENTS:
+        if k.id in hidden:
+            continue
         row = k.describe()
         if not k.command:
             row.update(installed=True, version=None, path=None)
@@ -491,7 +493,8 @@ def _terminate(proc: subprocess.Popen) -> None:
 
 
 class Manager:
-    def __init__(self, net: RomNetwork, home: Path, mcp_url: str):
+    def __init__(self, net: RomNetwork, home: Path, mcp_url: str, hidden: tuple[str, ...] = ()):
+        self.hidden_agents = hidden
         self.net, self.home, self.mcp_url = net, home, mcp_url
         self.sessions: dict[str, Session] = {}
         self.assignments: dict[int, str] = {}  # agent id -> project slug
@@ -915,7 +918,7 @@ class Manager:
         agents are, without their models."""
         with self._lock:
             found = self._found
-        return detect(quick=True) if found is None else found
+        return detect(quick=True, hidden=self.hidden_agents) if found is None else found
 
     def detecting(self) -> bool:
         return self._finding is not None and self._finding.is_alive()
@@ -924,10 +927,10 @@ class Manager:
         """Look again which agents are installed (an agent installed, a sign-in added a model), in the background."""
         def find() -> None:
             try:
-                found = detect()
+                found = detect(hidden=self.hidden_agents)
             except Exception:  # the launcher still shows what's installed
                 log.exception("finding the installed agents failed")
-                found = detect(quick=True)
+                found = detect(quick=True, hidden=self.hidden_agents)
             with self._lock:
                 self._found = found
 

@@ -9,6 +9,17 @@ import pytest
 from decompnet.app import cleanup, edition, launcher
 
 
+def test_only_the_designated_checkout_runs_as_primary(monkeypatch, tmp_path):
+    monkeypatch.setattr(edition.Path, "home", lambda: tmp_path)
+    checkout = tmp_path / "src"
+    setting = tmp_path / ".config/decompdecomp/primary-checkout"
+    assert not edition.primary_checkout(checkout)
+    setting.parent.mkdir(parents=True)
+    setting.write_text(str(checkout) + "\n")
+    assert edition.primary_checkout(checkout)
+    assert not edition.primary_checkout(tmp_path / "other")
+
+
 def test_a_development_copy_lives_apart_from_the_installed_app(monkeypatch, tmp_path):
     monkeypatch.delenv("DECOMP_HOME", raising=False)
     monkeypatch.setattr(edition.Path, "home", lambda: tmp_path)
@@ -50,6 +61,13 @@ def test_only_the_old_bridge_counts_as_ours():
     assert not cleanup.ours({"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"]})
     assert not cleanup.ours({"command": "/home/me/.local/bin/decomp", "args": ["setup"]})
     assert not cleanup.ours({"url": "https://mcp.example.com/mcp"})
+
+
+@pytest.mark.parametrize("auth", [{"headers": {"Authorization": "Bearer example"}},
+                                  {"http_headers": {"Authorization": "Bearer example"}},
+                                  {"bearer_token_env_var": "DECOMP_TOKEN"}])
+def test_manual_http_connection_survives_bridge_cleanup(auth):
+    assert not cleanup.ours({"url": "http://127.0.0.1:6464/mcp", **auth})
 
 
 def test_removing_the_old_bridge_leaves_everything_else(monkeypatch, tmp_path):

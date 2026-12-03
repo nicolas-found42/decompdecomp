@@ -18,7 +18,7 @@ from pathlib import Path
 from .. import hostenv, toolchains
 from ..agents import get as agent_kind
 from ..agents import kind_id
-from ..agents.api import API_PRESETS, endpoint_entry
+from ..agents.api import API_PRESETS, endpoint_entry, endpoint_key
 from ..network import NetworkError
 from ..rom import RomError
 from .agents import PER_SESSION
@@ -323,6 +323,8 @@ class Settings:
             out = {k: v for k, v in e.items() if k != "api_key"}
             if e.get("api_key"):
                 out["api_key"], out["has_key"] = "•" * 8 + e["api_key"][-4:], True
+            elif endpoint_key(e):
+                out["has_key"] = True
             return out
 
         eps = [masked(e) for e in self.endpoints()]
@@ -343,7 +345,11 @@ def session_options(entry: dict, *, effort: str | None = None) -> dict:
            "model": entry["model"], "provider_name": entry["name"]}
     if effort or entry.get("reasoning_effort"):
         out["effort"] = effort or entry["reasoning_effort"]
-    return out | {k: entry[k] for k in ("api_key", "context_tokens") if entry.get(k)}
+    if key := endpoint_key(entry):
+        out["api_key"] = key
+    if entry.get("context_tokens"):
+        out["context_tokens"] = entry["context_tokens"]
+    return out
 
 
 def spread_sessions(settings: Settings, manager, picked: list[str], count: int, given: dict) -> list[tuple[dict, int]]:

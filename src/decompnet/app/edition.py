@@ -13,7 +13,19 @@ from pathlib import Path
 
 # src/decompnet/app/edition.py -> the checkout's root, which has .git; installs (uv tool, /opt, an AppImage) don't
 CHECKOUT_ROOT = Path(__file__).resolve().parents[3]
-DEV = (CHECKOUT_ROOT / ".git").exists()
+
+
+def primary_checkout(root: Path) -> bool:
+    """One checkout may own the normal desktop workspace for this user."""
+    setting = Path.home() / ".config" / "decompdecomp" / "primary-checkout"
+    try:
+        return root.is_absolute() and setting.read_text(encoding="utf-8").strip() == str(root)
+    except OSError:
+        return False
+
+
+PRIMARY = (CHECKOUT_ROOT / ".git").exists() and primary_checkout(CHECKOUT_ROOT)
+DEV = (CHECKOUT_ROOT / ".git").exists() and not PRIMARY
 
 NAME = "decompdecomp dev" if DEV else "decompdecomp"
 WINDOW_CLASS = "decompdecomp-dev" if DEV else "decompdecomp"  # the desktop entry's StartupWMClass

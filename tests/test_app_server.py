@@ -425,7 +425,7 @@ def test_the_home_page_waits_for_no_agent_and_no_projects_files(tmp_path, monkey
 
     ran = []  # an agent's program run anywhere but the background search ("detect-agents", Manager.detected)
     quick_look = agents.detect
-    monkeypatch.setattr(agents, "detect", lambda quick=False: (
+    monkeypatch.setattr(agents, "detect", lambda quick=False, hidden=(): (
         ran.append(threading.current_thread().name) if not quick and threading.current_thread().name != "detect-agents"
         else None) or quick_look(quick=True))
     net = RomNetwork(tmp_path / "decomp.db", tmp_path)

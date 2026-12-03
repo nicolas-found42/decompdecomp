@@ -16,6 +16,7 @@ from decompnet.hostenv import NO_WINDOW
 from ... import agents as kinds
 from ... import hostenv, linuxvm, toolchains
 from ...agents import api_anthropic
+from ...agents.api import endpoint_key
 from ...network import NetworkError
 from .. import agents
 from ..support import session_options, spread_sessions
@@ -113,8 +114,8 @@ def register(app: App) -> None:
         if entry is None:
             return fail(ValueError("that API endpoint is no longer saved; choose it again"))
         url, headers = entry["base_url"].rstrip("/") + "/models", {}
-        if entry.get("api_key"):
-            headers = {"Authorization": f"Bearer {entry['api_key']}"}
+        if key := endpoint_key(entry):
+            headers = {"Authorization": f"Bearer {key}"}
         if api_anthropic.is_native(entry):  # Anthropic's own API lists models with its own headers
             url, headers = api_anthropic.models_request(entry)
         try:

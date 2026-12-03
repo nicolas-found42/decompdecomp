@@ -54,7 +54,8 @@ def ours(entry) -> bool:
     if not isinstance(entry, dict):
         return False
     if OWN_URL.match(str(entry.get("url") or entry.get("serverUrl") or "")):
-        return True
+        # Manual project connections carry a bearer credential; the obsolete bridge was anonymous.
+        return not any(entry.get(key) for key in ("headers", "http_headers", "env_http_headers", "bearer_token_env_var"))
     command = entry.get("command")
     argv = ([str(a) for a in command] if isinstance(command, list) else [str(command or "")]) + \
         [str(a) for a in entry.get("args") or []]

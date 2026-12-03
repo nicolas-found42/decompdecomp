@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -24,7 +25,15 @@ PROFILE = """(version 1)(deny default)(import "system.sb")
 
 def runtime() -> Path | None:
     path = os.environ.get("DECOMP_ISH_RUNTIME")
-    return Path(path).resolve() if path else None
+    if path:
+        return Path(path).resolve()
+    if sys.platform == "darwin":
+        from .toolchains import data_dir
+
+        shared = data_dir() / "ish-runtime"
+        if ready(shared):
+            return shared.resolve()
+    return None
 
 
 def ready(root: Path) -> bool:

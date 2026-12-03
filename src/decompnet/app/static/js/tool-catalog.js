@@ -44,7 +44,6 @@ const TOOL_HELP = {
   ps2_symbol_transfer: "Compare two PlayStation 2 programs to find names they share.",
   propose_sdk_name: "Leave a possible library name for other agents to check.",
   review_sdk_name: "Apply a supported library name or record why a suggestion was ruled out.",
-  deep_permuter: "Try small changes to code that's close to matching. Save a better result when found.",
   verify_sdk_assembly: "Check whether original PlayStation 2 code set aside as assembly can be reproduced.",
   background_job: "See how a longer check is going, or stop a check this agent started."
 };

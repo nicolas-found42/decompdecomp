@@ -11,7 +11,7 @@ KEY = 'agent-disabled-tools'
 
 
 MATCHING = REQUIRED | {'get_candidate','compile_patch','compile_variants','get_assembly','last_diff',
-    'try_local_repairs','compile_family','family_targets','get_context','edit_context','redraft','deep_permuter','background_job',
+    'try_local_repairs','compile_family','family_targets','get_context','edit_context','redraft','background_job',
     'report_candidate_issue','add_note','search_notes','share_knowledge','find_similar','guide',
     'read_file','search_code','edit_file','file_status','standins_for'}
 PRESETS = {'full': ('All tools', None), 'matching': ('Matching essentials', MATCHING),

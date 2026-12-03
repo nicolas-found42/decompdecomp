@@ -354,7 +354,7 @@ async function renderProjectSettings() {
   if (!ov) return;
   renderSaveLocation(ov);
   loadSdkLibraries(ov);
-  $("agentBackgroundJobsRow").hidden = !ov.can_manage_background_jobs;
+  $("agentBackgroundJobsRow").hidden = !ov.can_verify_assembly;
   $("agentBackgroundJobs").checked = !!ov.agent_background_jobs;
   const fork = ov.kind === "fork";
   $("installedCompilerTest").hidden = fork;

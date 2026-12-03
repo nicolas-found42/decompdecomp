@@ -47,7 +47,7 @@ def jobs_app(tmp_path):
 WINDOW = {"User-Agent": f"Mozilla/5.0 AppleWebKit/605.1.15 {window.TOKEN_AGENT}{SECRET}"}
 
 
-def test_mcp_discovery_offers_deep_permuter_but_requires_owner_enablement(tmp_path):
+def test_only_the_desktop_can_start_deep_permuter_even_with_agent_background_jobs_enabled(tmp_path):
     from decompnet.app import tools
 
     from .test_loading import tiny_game
@@ -62,11 +62,12 @@ def test_mcp_discovery_offers_deep_permuter_but_requires_owner_enablement(tmp_pa
     desktop = TestClient(app, base_url=url, headers={**WINDOW, "X-Decomp": "1"})
     connection = desktop.post("/api/manual-mcp", json={"action": "create", "slug": "test-game"}).json()
     agent = net.authenticate(connection["token"])
+    net._update_cfg("test-game", lambda cfg: cfg.update(agent_background_jobs=True))
     definitions = desktop.get("/api/manual-mcp", params={"slug": "test-game"}).json()["tools"]
-    assert "deep_permuter" in {tool["name"] for tool in definitions}
-    assert "deep_permuter" in {tool["function"]["name"] for tool in api.api_tool_schemas()}
+    assert "deep_permuter" not in {tool["name"] for tool in definitions}
+    assert "deep_permuter" not in {tool["function"]["name"] for tool in api.api_tool_schemas()}
     args = {"function": "func_0", "minutes": 1, "variants": 1}
-    assert "enable background jobs" in tools.call(net, agent, "test-game", "deep_permuter", args)
+    assert "unknown tool" in tools.call(net, agent, "test-game", "deep_permuter", args)
 
     agent_client = TestClient(app, base_url=url, headers={
         "Authorization": f"Bearer {connection['token']}", "X-Decomp": "1",

@@ -262,7 +262,9 @@ Please [report problems](https://github.com/n-delic/decompdecomp/issues). The st
 
 For the July 2005 SDK disc, the Apple Silicon build of WiseUnpacker 3.1.0 can read `Installers/RTLibs&ToolchainSetup.exe` directly. Extract it into a folder you control and register the resulting `MAINDIR/ee/lib` folder. [WiseUnpacker 3.1.0](https://github.com/mnadareski/WiseUnpacker/releases/tag/3.1.0).
 
-**Helper background jobs.** Enable bounded background jobs in project Settings to let helpers and manual MCP clients run `deep_permuter` and, in a standalone PS2 ROM project, `verify_sdk_assembly`. Use `background_job` to see a job's progress or cancel it. The project can queue one job while another is running. Deep permuter works on saved C and keeps improvements as it finds them.
+**Deep permuter.** Open a function with saved C, select **Deep permuter**, set the time and variant limits, and click **Start search**. Only the user can start this search.
+
+**Helper background jobs.** Enable bounded background jobs in project Settings to let helpers and manual MCP clients run `verify_sdk_assembly` in a standalone PS2 ROM project. Use `background_job` to see progress or cancel a job you started. The project can queue one job while another is running.
 
 **C and C++.** GameCube, Wii, PS2 and Windows PC games are often C++. On these platforms, agents can write
 classes and methods, and decompdecomp changes the C++ names back to the names of the game. N64 games use

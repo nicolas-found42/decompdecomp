@@ -6,9 +6,8 @@ name or dismiss a candidate ruled out by evidence. Explain your reason. For ambi
 address of a caller, jump target, or referenced symbol that supports the name. Leave uncertain candidates open.
 `ps2_symbol_transfer(function)` finds counterparts in the project's companion ELF (GT4 uses CORE.elf).
 
-When the owner enables background jobs, use `deep_permuter` for saved C that is close and differs mainly in register
-allocation or instruction order. It can take over your claim when the job starts. Check the result with
-`background_job`. A standalone project can also verify reproducible SDK stubs with `verify_sdk_assembly`.
+When the owner enables background jobs, use `verify_sdk_assembly` in a standalone project to verify reproducible
+SDK stubs. Check the result with `background_job`.
 A signature or transfer hit is a lead. Verify the function boundary and use the byte judge for a match.
 `project_info` lists compiler IDs. When the instructions, stack frame, or global addressing suggest another
 profile, use `compare_compilers(function, compilers, flags, source)` to rank up to two plausible alternatives

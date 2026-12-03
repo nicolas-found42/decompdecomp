@@ -263,10 +263,6 @@ def project_info(net: RomNetwork, slug: str) -> str:
     if (order := net.claim_order(slug)):
         text += (f"\nThe project's owner chose the order helpers take functions in: {CLAIM_ORDERS[order]}. "
                  "claim_function without a function follows it; name a function to get that one.\n")
-    from .project_jobs import ENABLED
-
-    if net.cfg(net.project_row(slug)).get(ENABLED) and not net._link(slug):
-        text += "\nThe owner enabled bounded background jobs. Use deep_permuter for a saved near match.\n"
     return text + (f"\nThe user's instructions for this project (they come first):\n{wish}" if wish else "")
 
 
@@ -360,11 +356,6 @@ def _background(net: RomNetwork):
     return jobs
 
 
-def _deep_search(net: RomNetwork, agent: Agent, slug: str, function: str, minutes: int = 10, variants: int = 500) -> str:
-    job = _background(net).deep_search(slug, function, minutes, variants, agent=agent)
-    return f"Deep permuter job {job}. Use background_job(job='{job}') for its status or to cancel it."
-
-
 def _verify_sdk_assembly(net: RomNetwork, agent: Agent, slug: str) -> str:
     job = _background(net).verify_assembly(slug, agent=agent)
     return f"SDK assembly verification job {job}. Use background_job(job='{job}') for its status."
@@ -417,7 +408,6 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "ps2_sdk_symbols": _sdk_symbols,
     "propose_sdk_name": _propose_sdk_name,
     "review_sdk_name": _review_sdk_name,
-    "deep_permuter": _deep_search,
     "verify_sdk_assembly": _verify_sdk_assembly,
     "background_job": _background_job,
     "ps2_symbol_transfer": lambda net, agent, slug, function="", offset=0, companion="CORE.elf":
@@ -848,11 +838,6 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]])
         Clear archive evidence can stand on its own. Leave unresolved candidates open. Applying a name
         checks every existing match and records the reason in the project's history."""
         return await run(ctx, "review_sdk_name", candidate=candidate, decision=decision, reason=reason, witness=witness)
-
-    @mcp.tool(meta=ALWAYS_LOAD)
-    async def deep_permuter(ctx: Context, function: str, minutes: int = 10, variants: int = 500) -> str:
-        """Search a function's saved C for a closer match. Use on near misses after the owner enables jobs."""
-        return await run(ctx, "deep_permuter", function=function, minutes=minutes, variants=variants)
 
     @mcp.tool(meta=ALWAYS_LOAD)
     async def verify_sdk_assembly(ctx: Context) -> str:

@@ -73,7 +73,7 @@ class ProjectJobs:
         for jid in active:
             self.jobs.cancel(jid)
 
-    def deep_search(self, slug: str, name: str, minutes: int, variants: int, agent=None) -> str:
+    def deep_search(self, slug: str, name: str, minutes: int, variants: int) -> str:
         """Look up the function by row ID again when its queued turn starts."""
         deep_permuter.validate_budget(minutes, variants)
         proj = self.net.project_row(slug)
@@ -85,12 +85,10 @@ class ProjectJobs:
             latest = self.net.store.one("SELECT name FROM functions WHERE id=? AND project_id=?", fid, proj["id"])
             if not latest:
                 raise NetworkError("The selected function changed while the search was queued. Choose it again.")
-            if agent is None:
-                return deep_permuter.run(self.net, slug, latest["name"], minutes, variants, log)
-            return deep_permuter.run(self.net, slug, latest["name"], minutes, variants, log, handoff=agent)
+            return deep_permuter.run(self.net, slug, latest["name"], minutes, variants, log)
 
         return self.submit(slug, "deep-permuter", work, key=str(fid), function=function["name"],
-                           agent=agent, high_performance=high_performance)
+                           high_performance=high_performance)
 
     def verify_assembly(self, slug: str, agent=None) -> str:
         def current():

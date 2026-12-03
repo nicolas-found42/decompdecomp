@@ -71,7 +71,7 @@ def validate_budget(minutes: int, max_variants: int) -> None:
         raise NetworkError("Choose a variant limit from 1 to 1,000,000.")
 
 
-def validate(net, slug: str, name: str, minutes: int, max_variants: int, *, handoff=None):
+def validate(net, slug: str, name: str, minutes: int, max_variants: int):
     validate_budget(minutes, max_variants)
     proj = net.project_row(slug)
     fn = net._function(name, slug)
@@ -80,7 +80,7 @@ def validate(net, slug: str, name: str, minutes: int, max_variants: int, *, hand
     if fn["status"] != "open" or not fn["best_source"] or fn["best_score"] is None:
         raise NetworkError("Choose an unmatched function with saved, scored C first.")
     claim = net.store.one("SELECT agent_id FROM claims WHERE function_id=? AND expires_at>?", fn["id"], time.time())
-    if claim and (handoff is None or handoff.id != claim["agent_id"]):
+    if claim:
         raise NetworkError("This function is working; wait for its claim to finish.")
     return proj, fn
 
@@ -119,20 +119,6 @@ class Search(Permuter):
             return False
         self.held = True
         return True
-
-    def take_handoff(self, helper, agent, fn):
-        """Transfer the helper's claim at the moment the search starts."""
-        if helper is not None:
-            now = time.time()
-            with self.net.store.tx() as db:
-                changed = db.execute("UPDATE claims SET agent_id=?, claimed_at=?, expires_at=? "
-                                     "WHERE function_id=? AND agent_id=? AND expires_at>?",
-                                     (agent.id, now, now + max(0, self.deadline - time.monotonic()) + 120,
-                                      fn["id"], helper.id, now)).rowcount
-            if changed:
-                self.held = True
-                return True
-        return self._hold(agent, fn)
 
     def _let_go(self, agent, fn):
         self.held = False
@@ -365,13 +351,13 @@ class Search(Permuter):
             self.log(f"Tested {self.tested} candidates; best score {min(best, score) if score is not None else best}.")
 
 
-def run(net, slug: str, name: str, minutes: int, max_variants: int, log, *, handoff=None):
+def run(net, slug: str, name: str, minutes: int, max_variants: int, log):
     """Use the same limited, lower-priority worker pool as automatic permutation."""
-    return workers.pool().submit(_run, net, slug, name, minutes, max_variants, log, handoff=handoff).result()
+    return workers.pool().submit(_run, net, slug, name, minutes, max_variants, log).result()
 
 
-def _run(net, slug: str, name: str, minutes: int, max_variants: int, log, *, handoff=None):
-    proj, fn = validate(net, slug, name, minutes, max_variants, handoff=handoff)
+def _run(net, slug: str, name: str, minutes: int, max_variants: int, log):
+    proj, fn = validate(net, slug, name, minutes, max_variants)
     fork = net.fork_slug(slug)
     search = Search(net, minutes, max_variants, log, fork=fork)
     search.report()
@@ -382,7 +368,7 @@ def _run(net, slug: str, name: str, minutes: int, max_variants: int, log, *, han
     if search.trial_workers > 1:
         log(f"Judging batches with up to {search.trial_workers} compiler workers.")
     try:
-        if not search.take_handoff(handoff, agent, fn):
+        if not search._hold(agent, fn):
             raise NetworkError("This function was claimed meanwhile. Try again after it is released.")
         try:
             log("Checking the saved C against the current compiler, header and target.")

@@ -49,8 +49,7 @@ def register(app: App) -> None:
         net.progress.touch(slug)  # its page is open: an editor's edit in its folder is saved within a second
         settings.save()
         overview = net.overview(slug)
-        overview.update(can_manage_background_jobs=slug not in net.links,
-                        agent_background_jobs=bool(net.cfg(net.project_row(slug)).get(project_jobs.ENABLED)))
+        overview["agent_background_jobs"] = bool(net.cfg(net.project_row(slug)).get(project_jobs.ENABLED))
         if not overview.get("missing"):
             net.warm_briefs_soon(slug)  # the project is open: agents' first briefs come next
         return overview
